@@ -1,0 +1,17 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: tracer_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tracer_admin
+      POSTGRES_PASSWORD: tracer_dev_password
+      POSTGRES_DB: tracer_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - tracer_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+
+volumes:
+  tracer_pgdata:
