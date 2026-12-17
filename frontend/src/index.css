@@ -1,0 +1,171 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 240 24% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 24% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 24% 12%;
+    --primary: 240 16% 11%;
+    --primary-foreground: 0 0% 99%;
+    --secondary: 248 45% 96%;
+    --secondary-foreground: 256 42% 38%;
+    --muted: 240 14% 96%;
+    --muted-foreground: 240 8% 46%;
+    --accent: 252 68% 95%;
+    --accent-foreground: 256 50% 42%;
+    --destructive: 0 72% 52%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 14% 91%;
+    --input: 240 14% 89%;
+    --ring: 255 72% 70%;
+    --radius: 0.875rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: #f4f4f8;
+    color: hsl(var(--foreground));
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Glossy 3D lavender orb centerpiece adapted from minimal AI workspace layout */
+.tracer-orb-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tracer-orb-halo {
+  position: absolute;
+  width: 112px;
+  height: 112px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at 42% 40%,
+    rgba(165, 144, 240, 0.32) 0%,
+    rgba(122, 162, 247, 0.16) 46%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  filter: blur(12px);
+  pointer-events: none;
+}
+
+.tracer-orb {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.92) 0%, rgba(238, 232, 255, 0.52) 24%, transparent 50%),
+    radial-gradient(circle at 72% 74%, rgba(118, 91, 224, 0.72) 0%, rgba(154, 134, 244, 0.44) 36%, transparent 66%),
+    radial-gradient(circle at 50% 50%, #e5ddff 0%, #c8b8fa 52%, #a28df2 84%, #8d74ea 100%);
+  box-shadow:
+    inset -6px -10px 18px rgba(102, 74, 206, 0.34),
+    inset 6px 8px 16px rgba(255, 255, 255, 0.85),
+    inset 0 0 0 1.5px rgba(255, 255, 255, 0.6),
+    0 18px 34px -10px rgba(126, 102, 232, 0.42),
+    0 6px 14px -4px rgba(122, 162, 247, 0.28);
+  animation: orb-float 6s ease-in-out infinite;
+}
+
+.tracer-orb::before {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.38) 0%, rgba(182, 164, 248, 0.08) 52%, rgba(110, 145, 240, 0.22) 100%);
+  pointer-events: none;
+}
+
+.tracer-orb::after {
+  content: '';
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  width: 24px;
+  height: 16px;
+  border-radius: 9999px;
+  transform: rotate(-28deg);
+  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 76%);
+  pointer-events: none;
+}
+
+.tracer-send-orb {
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.78) 0%, rgba(215, 204, 255, 0.22) 45%, transparent 72%),
+    linear-gradient(145deg, #c1b1fb 0%, #8f74ea 58%, #7759dc 100%);
+  box-shadow:
+    0 4px 14px rgba(124, 98, 232, 0.38),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.72),
+    inset 0 -2px 4px rgba(82, 54, 178, 0.3);
+}
+
+.tracer-send-orb:hover:not(:disabled) {
+  filter: brightness(1.04);
+  box-shadow:
+    0 6px 18px rgba(124, 98, 232, 0.48),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.8),
+    inset 0 -2px 4px rgba(82, 54, 178, 0.35);
+}
+
+.tracer-send-orb:disabled {
+  background: linear-gradient(145deg, #e7e4f2 0%, #dcd8ec 100%);
+  box-shadow: none;
+}
+
+/* Subtle CCTV scanline overlay for recorded video frames */
+.cctv-scanlines {
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+/* Thin, quiet scrollbars */
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(130, 126, 155, 0.22);
+  border-radius: 9999px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(130, 126, 155, 0.38);
+}
+
+/* Subtle ambient background framing the light app shell */
+.app-canvas-bg {
+  background:
+    radial-gradient(circle at 8% 12%, rgba(206, 194, 252, 0.28) 0%, transparent 42%),
+    radial-gradient(circle at 92% 88%, rgba(196, 214, 255, 0.28) 0%, transparent 44%),
+    linear-gradient(180deg, #f3f2f8 0%, #f5f5fa 100%);
+}
