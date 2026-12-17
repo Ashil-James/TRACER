@@ -12,17 +12,17 @@ __pycache__/
 
 # Distribution / packaging
 .Python
-build/
+/build/
 develop-eggs/
-dist/
+/dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
 wheels/
 share/python-wheels/
 *.egg-info/
@@ -171,6 +171,19 @@ poetry.toml
 .ruff_cache/
 
 # LSP config files
+# Pyright
 pyrightconfig.json
+
+# TRACER generated media & downloaded model weights
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/snapshots/*
+!storage/snapshots/.gitkeep
+storage/clips/*
+!storage/clips/.gitkeep
+backend/models/*.pt
+backend/.ultralytics/
+backend/*.db
+backend/*.log
 
 # End of https://www.toptal.com/developers/gitignore/api/python

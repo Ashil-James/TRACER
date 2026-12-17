@@ -13,7 +13,7 @@ import {
 import { EvidenceCard } from '@/components/chat/EvidenceCard'
 import { EmptyState } from '@/components/shared/EmptyState'
 import { useTracer } from '@/context/TracerContext'
-import { cn } from '@/lib/utils'
+import { cn, getEventDisplaySummary } from '@/lib/utils'
 
 const EVENT_TYPE_OPTIONS = [
   { value: 'all', label: 'All event types' },
@@ -49,11 +49,13 @@ export function EvidenceLibraryPage() {
       }
       if (!q) return true
       return (
-        evt.vlm_caption.toLowerCase().includes(q) ||
-        evt.video_filename.toLowerCase().includes(q) ||
-        evt.camera_id.toLowerCase().includes(q) ||
-        evt.camera_name.toLowerCase().includes(q) ||
-        (evt.detected_objects || []).some((o) => o.toLowerCase().includes(q))
+        getEventDisplaySummary(evt).toLowerCase().includes(q) ||
+        (evt.vlm_caption || '').toLowerCase().includes(q) ||
+        (evt.video_filename || '').toLowerCase().includes(q) ||
+        (evt.camera_id || '').toLowerCase().includes(q) ||
+        (evt.camera_name || '').toLowerCase().includes(q) ||
+        (evt.zone_name || '').toLowerCase().includes(q) ||
+        (evt.detected_objects || []).some((o) => String(o).toLowerCase().includes(q))
       )
     })
   }, [evidence, query, cameraFilter, eventTypeFilter, objectFilter])

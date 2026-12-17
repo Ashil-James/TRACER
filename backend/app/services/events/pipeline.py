@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import logging
+from pathlib import Path
+from typing import Callable, Optional
+import uuid
+
+import cv2
+
+from app.core.config import Settings, get_settings
+from app.database.repositories import (
+    cameras_repo,
+    events_repo,
+    jobs_repo,
+    sessions_repo,
+    videos_repo,
+)
+from app.services.detection.yolo_detector import YoloDetector
+from app.services.events.rule_engine import ActiveEvent, EventRuleEngine
+from app.services.events.zones import parse_camera_zones
+from app.services.storage.media_storage import (
+    ensure_storage_directories,
+    resolve_stored_path,
+    to_db_relative_path,
+)
+from app.services.tracking.bytetrack_tracker import ByteTrackSessionTracker
+from app.services.video.clip_buffer import (
+    RollingFrameBuffer,
+    sanitize_fps,
+    write_event_clip,
+    write_snapshot_jpeg,
+)
+from app.services.video.motion import MotionFilter
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PipelineRunStats:
+    job_id: str
+    video_id: str
+    session_id: str
+    frames_read: int
+    frames_selected: int
+    frames_skipped: int
+    events_detected: int
+
+
+class VideoProcessingPipeline:
+    """
+    Executes Pipeline A end-to-end for a queued video:
+      tracking_session -> OpenCV frames -> MOG2 -> YOLO -> ByteTrack -> zones -> rules -> snapshots/clips -> PostgreSQL
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: Optional[Settings] = None,
+        detector: Optional[YoloDetector] = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.detector = detector or YoloDetector(
+            model_path=self.settings.resolved_yolo_model_path,
+            device=self.settings.yolo_device,
+            confidence_threshold=self.settings.yolo_confidence_threshold,
+            iou_threshold=self.settings.yolo_iou_threshold,
+            image_size=self.settings.yolo_image_size,
+            allowed_classes=self.settings.allowed_classes_set,
+        )
+
+    def _persist_event(
+        self,
+        *,
+        evt: ActiveEvent,
+        camera_id: str,
+        session_id: str,
+        base_timestamp: datetime,
+        fps: float,
+    ) -> dict:
+        event_uid = uuid.uuid4().hex[:12]
+        snap_filename = f"snap_{session_id[:8]}_{evt.event_type}_{event_uid}.jpg"
+        clip_filename = f"clip_{session_id[:8]}_{evt.event_type}_{event_uid}.mp4"
+
+        snap_path = self.settings.snapshots_path / snap_filename
+        clip_path = self.settings.clips_path / clip_filename
+
+        # 1. Snapshot is NOT NULL in PostgreSQL: must succeed before DB insert
+        write_snapshot_jpeg(
+            evt.best_frame_bgr,
+            snap_path,
+            jpeg_quality=self.settings.jpeg_quality,
+        )
+
+        # 2. Write and verify event video clip
+        clip_rel_path: Optional[str] = None
+        if evt.clip_frames:
+            clip_res = write_event_clip(
+                evt.clip_frames,
+                fps=fps,
+                out_path=clip_path,
+                codec_preference=self.settings.clip_codec_preference,
+            )
+            clip_rel_path = to_db_relative_path(clip_res.path)
+            logger.debug(
+                "Saved event clip %s (%d frames, %.2fs, codec=%s)",
+                clip_rel_path,
+                clip_res.frame_count,
+                clip_res.duration_sec,
+                clip_res.codec,
+            )
+
+        start_ts = base_timestamp + timedelta(seconds=float(evt.start_timestamp_sec))
+        end_ts = base_timestamp + timedelta(seconds=float(max(evt.start_timestamp_sec, evt.end_timestamp_sec)))
+
+        inserted = events_repo.insert_event(
+            camera_id=camera_id,
+            session_id=session_id,
+            local_track_id=evt.local_track_id,
+            event_type=evt.event_type,
+            zone_name=evt.zone_name,
+            start_timestamp=start_ts,
+            end_timestamp=end_ts,
+            detected_objects=evt.sorted_objects,
+            confidence=evt.summary_confidence,
+            snapshot_path=to_db_relative_path(snap_path),
+            clip_path=clip_rel_path,
+            video_offset_start_sec=round(float(evt.start_timestamp_sec), 3),
+            video_offset_end_sec=round(float(max(evt.start_timestamp_sec, evt.end_timestamp_sec)), 3),
+        )
+        return inserted
+
+    def process_job(
+        self,
+        job_id: str,
+        video_id: str,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> PipelineRunStats:
+        ensure_storage_directories(self.settings)
+
+        video_row = videos_repo.get_video_by_id(video_id)
+        if not video_row:
+            msg = f"Video record '{video_id}' not found."
+            jobs_repo.mark_job_failed(job_id, msg)
+            raise RuntimeError(msg)
+
+        camera_id = video_row["camera_id"]
+        camera_row = cameras_repo.get_camera_by_id(camera_id)
+        if not camera_row:
+            msg = f"Camera '{camera_id}' not found for video '{video_id}'."
+            jobs_repo.mark_job_failed(job_id, msg)
+            raise RuntimeError(msg)
+
+        video_path = resolve_stored_path(video_row["storage_path"], self.settings)
+        if not video_path or not video_path.exists():
+            msg = f"Uploaded video file missing on disk: {video_row['storage_path']}"
+            jobs_repo.mark_job_failed(job_id, msg)
+            raise RuntimeError(msg)
+
+        session_row = sessions_repo.create_tracking_session(camera_id=camera_id, video_id=video_id)
+        session_id = session_row["session_id"]
+        total_expected = int(video_row.get("frame_count") or 0)
+        jobs_repo.mark_job_processing(job_id=job_id, session_id=session_id, frames_total=total_expected)
+
+        fps = sanitize_fps(float(video_row.get("fps") or 0.0), fallback=30.0)
+        width = int(video_row["width"])
+        height = int(video_row["height"])
+        base_timestamp = video_row.get("recorded_at") or video_row.get("uploaded_at") or datetime.now(timezone.utc)
+        if base_timestamp.tzinfo is None:
+            base_timestamp = base_timestamp.replace(tzinfo=timezone.utc)
+
+        cap: Optional[cv2.VideoCapture] = None
+        tracker: Optional[ByteTrackSessionTracker] = None
+
+        frames_read = 0
+        frames_selected = 0
+        frames_skipped = 0
+        events_detected = 0
+
+        try:
+            cap = cv2.VideoCapture(str(video_path))
+            if not cap.isOpened():
+                raise RuntimeError(f"OpenCV failed to open uploaded video '{video_path.name}'.")
+
+            motion_filter = MotionFilter(
+                history=self.settings.mog2_history,
+                var_threshold=self.settings.mog2_var_threshold,
+                detect_shadows=self.settings.mog2_detect_shadows,
+                motion_threshold=self.settings.motion_threshold,
+                warmup_frames=self.settings.motion_warmup_frames,
+                downscale_width=self.settings.motion_downscale_width,
+                morph_kernel_size=self.settings.motion_morph_kernel_size,
+            )
+
+            sample_fps = max(0.5, float(self.settings.inference_sample_fps))
+            heartbeat_fps = max(0.2, min(sample_fps, float(self.settings.stationary_heartbeat_fps)))
+            motion_stride = max(1, int(round(fps / sample_fps)))
+            heartbeat_stride = max(motion_stride, int(round(fps / heartbeat_fps)))
+            idle_anchor_stride = (
+                max(heartbeat_stride, int(round(fps * self.settings.idle_anchor_check_sec)))
+                if self.settings.idle_anchor_check_sec > 0
+                else 0
+            )
+
+            effective_track_hz = max(sample_fps, heartbeat_fps)
+            track_buffer_steps = max(
+                5,
+                int(
+                    round(
+                        effective_track_hz
+                        * max(
+                            self.settings.track_lost_buffer_sec,
+                            self.settings.missed_detection_grace_sec,
+                        )
+                    )
+                ),
+            )
+
+            tracker = ByteTrackSessionTracker(
+                track_activation_threshold=self.settings.track_activation_threshold,
+                track_buffer_steps=track_buffer_steps,
+                match_threshold=self.settings.track_min_matching_threshold,
+                object_association_iou=self.settings.object_association_iou_threshold,
+            )
+
+            zones_runtime = parse_camera_zones(
+                camera_row.get("zones_config"),
+                video_width=width,
+                video_height=height,
+                default_ref_width=self.settings.default_zone_ref_width,
+                default_ref_height=self.settings.default_zone_ref_height,
+                max_absent_frames=track_buffer_steps,
+                strict=False,
+            )
+
+            rolling_buffer = RollingFrameBuffer(
+                fps=fps,
+                pre_event_seconds=self.settings.clip_pre_event_sec,
+                max_width=self.settings.clip_max_width,
+                max_height=self.settings.clip_max_height,
+                jpeg_quality=self.settings.jpeg_quality,
+            )
+
+            rule_engine = EventRuleEngine(
+                session_id=session_id,
+                zones=zones_runtime,
+                rolling_buffer=rolling_buffer,
+                loitering_duration_sec=self.settings.loitering_duration_sec,
+                missed_detection_grace_sec=self.settings.missed_detection_grace_sec,
+                event_cooldown_sec=self.settings.event_cooldown_sec,
+                general_activity_min_detections=self.settings.general_activity_min_detections,
+                general_activity_min_duration_sec=self.settings.general_activity_min_duration_sec,
+                clip_post_event_sec=self.settings.clip_post_event_sec,
+                clip_max_duration_sec=self.settings.clip_max_duration_sec,
+                fps=fps,
+                track_expire_sec=max(
+                    self.settings.missed_detection_grace_sec + 1.0,
+                    self.settings.track_lost_buffer_sec,
+                ),
+            )
+
+            last_inference_frame_idx = -10**9
+            last_timestamp_sec = 0.0
+
+            while True:
+                if cancel_check and cancel_check():
+                    raise RuntimeError("Processing cancelled due to worker shutdown.")
+
+                ret, frame_bgr = cap.read()
+                if not ret or frame_bgr is None or frame_bgr.size == 0:
+                    if frames_read == 0:
+                        raise RuntimeError(f"Failed to read initial frame from '{video_path.name}'.")
+                    break
+
+                frame_idx = frames_read
+                frames_read += 1
+                timestamp_sec = frame_idx / fps
+                last_timestamp_sec = timestamp_sec
+
+                buffered_frame = rolling_buffer.append(frame_bgr, frame_idx=frame_idx, timestamp_sec=timestamp_sec)
+                rule_engine.append_frame_to_buffers(buffered_frame)
+
+                motion_res = motion_filter.apply(frame_bgr)
+                has_active_state = rule_engine.has_active_tracks_or_events()
+                frames_since_infer = frame_idx - last_inference_frame_idx
+
+                should_infer = False
+                if frame_idx == 0 or motion_res.is_warmup:
+                    should_infer = (frame_idx % motion_stride == 0)
+                elif motion_res.has_motion:
+                    should_infer = frames_since_infer >= motion_stride
+                elif has_active_state:
+                    # Keep updating ByteTrack & loitering timers when subject becomes stationary
+                    should_infer = frames_since_infer >= heartbeat_stride
+                elif idle_anchor_stride > 0 and frames_since_infer >= idle_anchor_stride:
+                    should_infer = True
+
+                if should_infer:
+                    last_inference_frame_idx = frame_idx
+                    frames_selected += 1
+                    detections = self.detector.detect(frame_bgr)
+                    tracked = tracker.update(detections, frame_bgr=frame_bgr)
+                    tracks_by_id = {t.track_id: t.footpoint for t in tracked.tracks}
+                    line_crossings, polygon_members = zones_runtime.evaluate(
+                        tracked.sv_detections,
+                        tracks_by_id=tracks_by_id,
+                        timestamp_sec=timestamp_sec,
+                    )
+                    rule_engine.process_step(
+                        frame_bgr=frame_bgr,
+                        buffered_frame=buffered_frame,
+                        timestamp_sec=timestamp_sec,
+                        tracks=tracked.tracks,
+                        line_crossings=line_crossings,
+                        polygon_members=polygon_members,
+                    )
+                else:
+                    frames_skipped += 1
+
+                for ready_evt in rule_engine.pop_ready_events(timestamp_sec):
+                    self._persist_event(
+                        evt=ready_evt,
+                        camera_id=camera_id,
+                        session_id=session_id,
+                        base_timestamp=base_timestamp,
+                        fps=fps,
+                    )
+                    events_detected += 1
+
+                if frames_read % max(1, self.settings.progress_update_interval_frames) == 0:
+                    denom = max(1, total_expected, frames_read)
+                    pct = min(99.0, (frames_read * 100.0) / denom)
+                    jobs_repo.update_job_progress(
+                        job_id,
+                        progress=pct,
+                        frames_read=frames_read,
+                        frames_selected=frames_selected,
+                        frames_skipped=frames_skipped,
+                        events_detected=events_detected,
+                    )
+
+            # End-of-video flush of all active events & general activity tracks
+            for final_evt in rule_engine.finalize_all(last_timestamp_sec):
+                self._persist_event(
+                    evt=final_evt,
+                    camera_id=camera_id,
+                    session_id=session_id,
+                    base_timestamp=base_timestamp,
+                    fps=fps,
+                )
+                events_detected += 1
+
+            jobs_repo.mark_job_completed(
+                job_id,
+                frames_read=frames_read,
+                frames_selected=frames_selected,
+                frames_skipped=frames_skipped,
+                events_detected=events_detected,
+            )
+            logger.info(
+                "Video job %s completed (video=%s, session=%s): read=%d selected=%d skipped=%d events=%d",
+                job_id,
+                video_id,
+                session_id,
+                frames_read,
+                frames_selected,
+                frames_skipped,
+                events_detected,
+            )
+            return PipelineRunStats(
+                job_id=job_id,
+                video_id=video_id,
+                session_id=session_id,
+                frames_read=frames_read,
+                frames_selected=frames_selected,
+                frames_skipped=frames_skipped,
+                events_detected=events_detected,
+            )
+
+        except Exception as exc:
+            logger.exception("Video job %s failed (video=%s, session=%s)", job_id, video_id, session_id)
+            jobs_repo.mark_job_failed(
+                job_id,
+                str(exc),
+                frames_read=frames_read,
+                frames_selected=frames_selected,
+                frames_skipped=frames_skipped,
+                events_detected=events_detected,
+            )
+            raise
+        finally:
+            if cap is not None:
+                cap.release()
+            if tracker is not None:
+                tracker.reset()
+            try:
+                sessions_repo.end_tracking_session(session_id)
+            except Exception:
+                logger.exception("Failed to set ended_at on tracking_session %s", session_id)

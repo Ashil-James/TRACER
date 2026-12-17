@@ -1,11 +1,46 @@
-import { apiClient, delay, isMockMode, syncApiClientConfig } from './apiClient'
+import { apiClient, delay, isMockMode, resolveMediaUrl, syncApiClientConfig } from './apiClient'
 import { ENDPOINTS } from './endpoints'
-import { MOCK_VIDEOS } from '@/data/mockData'
+import { MOCK_CAMERAS, MOCK_VIDEOS } from '@/data/mockData'
 
-/**
- * Video management & upload service.
- * Ready for FastAPI integration via Axios once backend endpoints are finalized.
- */
+const STATUS_DISPLAY_MAP = {
+  uploaded: 'Uploaded',
+  queued: 'Queued',
+  processing: 'Processing',
+  completed: 'Completed',
+  failed: 'Failed',
+}
+
+export function normalizeVideoStatus(status) {
+  if (!status) return 'Uploaded'
+  const key = String(status).trim().toLowerCase()
+  return STATUS_DISPLAY_MAP[key] || status
+}
+
+export function normalizeVideoRecord(raw) {
+  if (!raw) return null
+  const videoUrl = resolveMediaUrl(raw.video_url || raw.clip_url)
+  return {
+    ...raw,
+    video_id: String(raw.video_id),
+    status: normalizeVideoStatus(raw.status),
+    raw_status: String(raw.status || 'uploaded').toLowerCase(),
+    progress: typeof raw.progress === 'number' ? Math.round(raw.progress) : 0,
+    thumbnail_url: resolveMediaUrl(raw.thumbnail_url),
+    video_url: videoUrl,
+    clip_url: videoUrl,
+    is_mock: Boolean(raw.is_mock),
+  }
+}
+
+export async function listCameras() {
+  if (isMockMode()) {
+    await delay(120)
+    return { data: MOCK_CAMERAS, source: 'mock' }
+  }
+  syncApiClientConfig()
+  const response = await apiClient.get(ENDPOINTS.cameras, { params: { active_only: true } })
+  return { data: response.data || [], source: 'api' }
+}
 
 export async function listVideos() {
   if (isMockMode()) {
@@ -14,7 +49,8 @@ export async function listVideos() {
   }
   syncApiClientConfig()
   const response = await apiClient.get(ENDPOINTS.videos)
-  return { data: response.data, source: 'api' }
+  const items = Array.isArray(response.data) ? response.data.map(normalizeVideoRecord) : []
+  return { data: items, source: 'api' }
 }
 
 export async function getVideoById(videoId) {
@@ -25,7 +61,27 @@ export async function getVideoById(videoId) {
   }
   syncApiClientConfig()
   const response = await apiClient.get(ENDPOINTS.videoById(videoId))
-  return { data: response.data, source: 'api' }
+  return { data: normalizeVideoRecord(response.data), source: 'api' }
+}
+
+export async function getVideoStatus(videoId) {
+  if (isMockMode()) {
+    return { data: null, source: 'mock' }
+  }
+  syncApiClientConfig()
+  const response = await apiClient.get(ENDPOINTS.videoStatus(videoId))
+  const d = response.data
+  return {
+    data: d
+      ? {
+          ...d,
+          status: normalizeVideoStatus(d.status),
+          raw_status: String(d.status || '').toLowerCase(),
+          progress: typeof d.progress === 'number' ? Math.round(d.progress) : 0,
+        }
+      : null,
+    source: 'api',
+  }
 }
 
 /**
@@ -67,21 +123,20 @@ export async function uploadVideo(file, metadata, onProgress) {
   syncApiClientConfig()
   const formData = new FormData()
   formData.append('file', file)
-  formData.append('title', metadata.title || '')
   formData.append('camera_id', metadata.cameraId || '')
-  formData.append('camera_name', metadata.cameraName || '')
-  formData.append('location', metadata.location || '')
+  if (metadata.title) formData.append('title', metadata.title)
   if (metadata.recordedAt) formData.append('recorded_at', metadata.recordedAt)
 
   const response = await apiClient.post(ENDPOINTS.videoUpload, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 0, // Allow large MP4 uploads without premature axios timeout
     onUploadProgress: (progressEvent) => {
       if (!progressEvent.total) return
       const pct = Math.round((progressEvent.loaded * 100) / progressEvent.total)
       onProgress?.(pct)
     },
   })
-  return { data: response.data, source: 'api' }
+  return { data: normalizeVideoRecord(response.data), source: 'api' }
 }
 
 export async function deleteVideo(videoId) {

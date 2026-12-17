@@ -60,6 +60,21 @@ export function getActiveBaseURL() {
   return API_CONFIG.baseURL
 }
 
+export function getBackendOrigin() {
+  const base = getActiveBaseURL().replace(/\/+$/, '')
+  return base.replace(/\/api(?:\/v\d+)?$/, '')
+}
+
+export function resolveMediaUrl(rawUrl) {
+  if (!rawUrl) return null
+  if (/^(https?:|blob:|data:)/i.test(rawUrl)) return rawUrl
+  // Static frontend public thumbnails remain relative to Vite root
+  if (rawUrl.startsWith('/thumbnails/')) return rawUrl
+  const origin = getBackendOrigin()
+  if (rawUrl.startsWith('/')) return `${origin}${rawUrl}`
+  return `${origin}/${rawUrl}`
+}
+
 export function syncApiClientConfig() {
   apiClient.defaults.baseURL = getActiveBaseURL()
 }

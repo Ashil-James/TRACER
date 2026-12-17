@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useTracer } from '@/context/TracerContext'
-import { formatTimestampLabel } from '@/lib/utils'
+import { formatTimestampLabel, getEventDisplaySummary } from '@/lib/utils'
 
 export function CommandSearchDialog() {
   const navigate = useNavigate()
@@ -31,10 +31,11 @@ export function CommandSearchDialog() {
       evidence: evidence
         .filter(
           (e) =>
-            matchText(e.vlm_caption) ||
+            matchText(getEventDisplaySummary(e)) ||
             matchText(e.camera_name) ||
             matchText(e.video_filename) ||
-            e.detected_objects.some((o) => matchText(o))
+            matchText(e.zone_name) ||
+            (e.detected_objects || []).some((o) => matchText(o))
         )
         .slice(0, 4),
     }
@@ -105,7 +106,7 @@ export function CommandSearchDialog() {
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
                       <FolderSearch className="h-4 w-4 shrink-0 text-ice-400" />
-                      <span className="truncate text-foreground">{evt.vlm_caption}</span>
+                      <span className="truncate text-foreground">{getEventDisplaySummary(evt)}</span>
                     </span>
                     <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
                       {formatTimestampLabel(evt.timestamp_sec)}

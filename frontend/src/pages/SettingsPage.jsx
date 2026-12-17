@@ -19,13 +19,14 @@ import { checkBackendHealth } from '@/services/settingsService'
 import { ENDPOINTS } from '@/services/endpoints'
 
 const ENDPOINT_DOCS = [
-  { method: 'GET', path: ENDPOINTS.health, purpose: 'Backend health probe' },
-  { method: 'POST', path: ENDPOINTS.videoUpload, purpose: 'Upload MP4/AVI/MOV video + metadata' },
-  { method: 'GET', path: ENDPOINTS.videos, purpose: 'List uploaded recordings & statuses' },
-  { method: 'DELETE', path: '/videos/:videoId', purpose: 'Delete uploaded recording' },
-  { method: 'POST', path: ENDPOINTS.query, purpose: 'Natural-language evidence retrieval' },
-  { method: 'GET', path: ENDPOINTS.investigations, purpose: 'List investigation conversations' },
-  { method: 'GET', path: ENDPOINTS.evidence, purpose: 'Query indexed evidence events' },
+  { method: 'GET', path: ENDPOINTS.health, purpose: 'Backend & PostgreSQL health probe' },
+  { method: 'GET', path: ENDPOINTS.cameras, purpose: 'List configured cameras & zone definitions' },
+  { method: 'POST', path: ENDPOINTS.videoUpload, purpose: 'Upload MP4 video + start processing job' },
+  { method: 'GET', path: ENDPOINTS.videos, purpose: 'List uploaded recordings & job statuses' },
+  { method: 'GET', path: '/videos/:videoId/status', purpose: 'Poll job progress & frame/event metrics' },
+  { method: 'GET', path: '/videos/:videoId', purpose: 'Retrieve video metadata & camera details' },
+  { method: 'DELETE', path: '/videos/:videoId', purpose: 'Delete uploaded recording & media files' },
+  { method: 'GET', path: ENDPOINTS.events, purpose: 'Query detected PostgreSQL events & media URLs' },
 ]
 
 export function SettingsPage() {
@@ -183,7 +184,7 @@ export function SettingsPage() {
                     id="api-base-url"
                     value={settings.apiBaseUrl}
                     onChange={(e) => updateSettings({ apiBaseUrl: e.target.value })}
-                    placeholder="http://localhost:8000/api/v1"
+                    placeholder="http://localhost:8000/api"
                     className="font-mono text-xs"
                   />
                   <Button

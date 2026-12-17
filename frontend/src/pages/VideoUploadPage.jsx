@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -27,17 +27,18 @@ import { VideoStatusBadge } from '@/components/shared/StatusBadge'
 import { useTracer } from '@/context/TracerContext'
 import { cn, formatDateTime, formatFileSize } from '@/lib/utils'
 
-const ACCEPTED_EXTENSIONS = ['mp4', 'avi', 'mov']
+const MOCK_ACCEPTED_EXTENSIONS = ['mp4', 'avi', 'mov']
 
-function isSupportedVideo(file) {
+function isSupportedVideo(file, useMockData) {
   const ext = file.name.split('.').pop()?.toLowerCase()
-  return ACCEPTED_EXTENSIONS.includes(ext)
+  if (!useMockData) return ext === 'mp4'
+  return MOCK_ACCEPTED_EXTENSIONS.includes(ext)
 }
 
 export function VideoUploadPage() {
   const navigate = useNavigate()
   const inputRef = useRef(null)
-  const { cameras, videos, uploadNewVideo, advanceVideoStatus, settings } = useTracer()
+  const { cameras, videos, uploadNewVideo, advanceVideoStatus, settings, syncError } = useTracer()
 
   const [dragActive, setDragActive] = useState(false)
   const [selectedFile, setSelectedFile] = useState(null)
@@ -46,18 +47,30 @@ export function VideoUploadPage() {
   const [uploadProgress, setUploadProgress] = useState(0)
 
   const [videoName, setVideoName] = useState('')
-  const [cameraPreset, setCameraPreset] = useState('cam_main_gate')
+  const [cameraPreset, setCameraPreset] = useState('')
   const [customCameraId, setCustomCameraId] = useState('')
-  const [cameraName, setCameraName] = useState('Main Gate Entrance')
-  const [location, setLocation] = useState('Building A - North Gate')
+  const [cameraName, setCameraName] = useState('')
+  const [location, setLocation] = useState('')
   const [recordedAt, setRecordedAt] = useState('')
+
+  useEffect(() => {
+    if (cameras.length === 0) return
+    if (!cameraPreset || (cameraPreset !== 'custom' && !cameras.some((c) => c.camera_id === cameraPreset))) {
+      const first = cameras[0]
+      setCameraPreset(first.camera_id)
+      setCameraName(first.name || first.camera_id)
+      setLocation(first.location || '')
+    }
+  }, [cameras, cameraPreset])
 
   const handleFilePicked = (file) => {
     setFileError('')
     if (!file) return
-    if (!isSupportedVideo(file)) {
+    if (!isSupportedVideo(file, settings.useMockData)) {
       setFileError(
-        `Unsupported file format (${file.name}). Please choose an MP4, AVI, or MOV pre-recorded video.`
+        settings.useMockData
+          ? `Unsupported file format (${file.name}). Please choose an MP4, AVI, or MOV pre-recorded video.`
+          : `Unsupported file format (${file.name}). Pipeline A requires a pre-recorded .mp4 file.`
       )
       return
     }
@@ -127,7 +140,7 @@ export function VideoUploadPage() {
       toast.success(`Uploaded "${record.filename}"`, {
         description: settings.useMockData
           ? 'Added to your local demo Video Library. Processing status preview is simulated.'
-          : 'Sent to backend indexing pipeline.',
+          : `Job ${record.job_id ? record.job_id.slice(0, 8) : ''} queued for Pipeline A processing.`,
       })
 
       clearSelectedFile()
@@ -169,8 +182,9 @@ export function VideoUploadPage() {
               Upload Recorded Video
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Add pre-recorded CCTV exports (MP4, AVI, MOV) with camera metadata for temporal
-              indexing. Live streams are not supported.
+              {settings.useMockData
+                ? 'Add pre-recorded CCTV exports (MP4, AVI, MOV) with camera metadata for temporal indexing. Live streams are not supported.'
+                : 'Upload a pre-recorded CCTV MP4 to run MOG2 motion filtering, YOLO object detection, ByteTrack tracking, and zone event generation.'}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => navigate('/videos')}>
@@ -178,6 +192,16 @@ export function VideoUploadPage() {
             Open Video Library
           </Button>
         </div>
+
+        {syncError && !settings.useMockData && (
+          <div className="mb-5 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-800">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Backend connection error: {syncError}. Make sure FastAPI is running on{' '}
+              <code className="font-mono">{settings.apiBaseUrl}</code>.
+            </span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Upload Form Column */}
@@ -202,7 +226,7 @@ export function VideoUploadPage() {
               <input
                 ref={inputRef}
                 type="file"
-                accept=".mp4,.avi,.mov,video/mp4,video/x-msvideo,video/quicktime"
+                accept={settings.useMockData ? '.mp4,.avi,.mov,video/mp4,video/x-msvideo,video/quicktime' : '.mp4,video/mp4'}
                 className="sr-only"
                 onChange={(e) => handleFilePicked(e.target.files?.[0])}
                 disabled={uploading}
@@ -217,10 +241,17 @@ export function VideoUploadPage() {
                     Drag &amp; drop a pre-recorded CCTV video here
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Supports <span className="font-medium text-foreground">MP4</span>,{' '}
-                    <span className="font-medium text-foreground">AVI</span>, and{' '}
-                    <span className="font-medium text-foreground">MOV</span> (subject to backend codec
-                    support)
+                    {settings.useMockData ? (
+                      <>
+                        Supports <span className="font-medium text-foreground">MP4</span>,{' '}
+                        <span className="font-medium text-foreground">AVI</span>, and{' '}
+                        <span className="font-medium text-foreground">MOV</span> (subject to backend codec support)
+                      </>
+                    ) : (
+                      <>
+                        Supports <span className="font-medium text-foreground">MP4</span> pre-recorded CCTV recordings
+                      </>
+                    )}
                   </p>
                   <Button
                     type="button"
@@ -339,7 +370,9 @@ export function VideoUploadPage() {
                             {cam.name} ({cam.camera_id})
                           </SelectItem>
                         ))}
-                        <SelectItem value="custom">Custom camera ID…</SelectItem>
+                        {settings.useMockData && (
+                          <SelectItem value="custom">Custom camera ID…</SelectItem>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
@@ -443,72 +476,92 @@ export function VideoUploadPage() {
                 <CardDescription className="text-xs">
                   Status lifecycle for uploaded recordings:{' '}
                   <span className="font-medium text-foreground">
-                    Uploaded → Processing → Completed
+                    Uploaded / Queued → Processing → Completed
                   </span>{' '}
                   (or Failed).
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                {recentVideos.map((vid) => (
-                  <div
-                    key={vid.video_id}
-                    className="rounded-xl border border-[#EFEFF5] bg-[#FAFAFD] p-3 transition-colors hover:border-lavender-200"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-[13px] font-medium text-[#1C1C2C]">
-                          {vid.filename}
-                        </p>
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                          {vid.camera_name} · {formatDateTime(vid.uploaded_at)}
-                        </p>
+                {recentVideos.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    No recordings uploaded yet. Upload an MP4 to start processing.
+                  </p>
+                ) : (
+                  recentVideos.map((vid) => (
+                    <div
+                      key={vid.video_id}
+                      className="rounded-xl border border-[#EFEFF5] bg-[#FAFAFD] p-3 transition-colors hover:border-lavender-200"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-[13px] font-medium text-[#1C1C2C]">
+                            {vid.filename}
+                          </p>
+                          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                            {vid.camera_name} · {formatDateTime(vid.uploaded_at)}
+                          </p>
+                        </div>
+                        <VideoStatusBadge status={vid.status} />
                       </div>
-                      <VideoStatusBadge status={vid.status} />
+
+                      {vid.status === 'Queued' && (
+                        <p className="mt-2 text-[10.5px] text-lavender-700">
+                          Queued for background vision processing…
+                        </p>
+                      )}
+
+                      {vid.status === 'Processing' && (
+                        <div className="mt-2.5 space-y-1">
+                          <Progress value={vid.progress || 0} className="h-1.5" />
+                          <p className="text-[10.5px] text-lavender-700">
+                            Processing detections &amp; tracks… {vid.progress || 0}%
+                            {vid.events_detected > 0 ? ` · ${vid.events_detected} events` : ''}
+                          </p>
+                        </div>
+                      )}
+
+                      {vid.status === 'Completed' && vid.events_detected != null && !settings.useMockData && (
+                        <p className="mt-2 text-[10.5px] text-emerald-700">
+                          Processed {vid.frames_read || vid.frame_count} frames ({vid.events_detected}{' '}
+                          {vid.events_detected === 1 ? 'event' : 'events'} detected)
+                        </p>
+                      )}
+
+                      {vid.status === 'Failed' && vid.error_message && (
+                        <p className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                          {vid.error_message}
+                        </p>
+                      )}
+
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-muted-foreground">
+                          {formatFileSize(vid.file_size_bytes)} · {vid.format}
+                          {vid.resolution && vid.resolution !== '—' ? ` · ${vid.resolution}` : ''}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {(vid.is_local_upload || vid.video_url || vid.clip_url) && vid.status === 'Completed' ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/videos/${vid.video_id}`)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-lavender-600 hover:underline"
+                            >
+                              <PlayCircle className="h-3.5 w-3.5" />
+                              Play video
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/videos/${vid.video_id}`)}
+                              className="text-[11px] font-medium text-[#52526B] hover:text-lavender-600 hover:underline"
+                            >
+                              View details
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
-
-                    {vid.status === 'Processing' && (
-                      <div className="mt-2.5 space-y-1">
-                        <Progress value={vid.progress || 50} className="h-1.5" />
-                        <p className="text-[10.5px] text-lavender-700">
-                          Indexing frames &amp; object detections… {vid.progress || 50}%
-                        </p>
-                      </div>
-                    )}
-
-                    {vid.status === 'Failed' && vid.error_message && (
-                      <p className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
-                        {vid.error_message}
-                      </p>
-                    )}
-
-                    <div className="mt-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-muted-foreground">
-                        {formatFileSize(vid.file_size_bytes)} · {vid.format}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {vid.is_local_upload && vid.status === 'Completed' && (
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/videos/${vid.video_id}`)}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-lavender-600 hover:underline"
-                          >
-                            <PlayCircle className="h-3.5 w-3.5" />
-                            Play clip
-                          </button>
-                        )}
-                        {!vid.is_local_upload && (
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/videos/${vid.video_id}`)}
-                            className="text-[11px] font-medium text-[#52526B] hover:text-lavender-600 hover:underline"
-                          >
-                            View details
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </CardContent>
             </Card>
 

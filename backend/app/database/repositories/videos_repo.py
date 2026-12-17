@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from app.database.connection import db_transaction, get_connection
+
+
+def create_video_with_job(
+    *,
+    video_id: str,
+    job_id: str,
+    camera_id: str,
+    title: str,
+    original_filename: str,
+    stored_filename: str,
+    storage_path: str,
+    mime_type: str,
+    file_format: str,
+    file_size_bytes: int,
+    fps: float,
+    duration_sec: float,
+    width: int,
+    height: int,
+    frame_count: int,
+    thumbnail_path: Optional[str],
+    recorded_at: Optional[datetime],
+    initial_status: str = "queued",
+) -> Dict[str, Any]:
+    """Insert a video metadata record and initial processing job atomically."""
+    insert_video_sql = """
+        INSERT INTO videos (
+            video_id, camera_id, title, original_filename, stored_filename,
+            storage_path, mime_type, format, file_size_bytes,
+            fps, duration_sec, width, height, frame_count,
+            thumbnail_path, recorded_at
+        )
+        VALUES (
+            %s::uuid, %s, %s, %s, %s,
+            %s, %s, %s, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s
+        )
+        RETURNING
+            video_id::text, camera_id, title, original_filename, stored_filename,
+            storage_path, mime_type, format, file_size_bytes,
+            fps, duration_sec, width, height, frame_count,
+            thumbnail_path, recorded_at, uploaded_at
+    """
+    insert_job_sql = """
+        INSERT INTO processing_jobs (
+            job_id, video_id, camera_id, status, progress, frames_total
+        )
+        VALUES (%s::uuid, %s::uuid, %s, %s, 0.0, %s)
+        RETURNING
+            job_id::text, video_id::text, camera_id, session_id::text,
+            status, progress, frames_total, frames_read, frames_selected,
+            frames_skipped, events_detected, error_message,
+            created_at, started_at, completed_at, updated_at
+    """
+    with db_transaction() as conn:
+        video_row = conn.execute(
+            insert_video_sql,
+            (
+                video_id,
+                camera_id,
+                title,
+                original_filename,
+                stored_filename,
+                storage_path,
+                mime_type,
+                file_format,
+                file_size_bytes,
+                fps,
+                duration_sec,
+                width,
+                height,
+                frame_count,
+                thumbnail_path,
+                recorded_at,
+            ),
+        ).fetchone()
+        job_row = conn.execute(
+            insert_job_sql,
+            (job_id, video_id, camera_id, initial_status, frame_count),
+        ).fetchone()
+
+    assert video_row is not None and job_row is not None
+    return {"video": video_row, "job": job_row}
+
+
+_VIDEO_JOIN_SELECT = """
+    SELECT
+        v.video_id::text,
+        v.camera_id,
+        c.name AS camera_name,
+        c.location AS location,
+        v.title,
+        v.original_filename,
+        v.stored_filename,
+        v.storage_path,
+        v.mime_type,
+        v.format,
+        v.file_size_bytes,
+        v.fps,
+        v.duration_sec,
+        v.width,
+        v.height,
+        v.frame_count,
+        v.thumbnail_path,
+        v.recorded_at,
+        v.uploaded_at,
+        j.job_id::text AS job_id,
+        j.session_id::text AS session_id,
+        COALESCE(j.status, 'uploaded') AS status,
+        COALESCE(j.progress, 0.0) AS progress,
+        COALESCE(j.frames_total, v.frame_count) AS frames_total,
+        COALESCE(j.frames_read, 0) AS frames_read,
+        COALESCE(j.frames_selected, 0) AS frames_selected,
+        COALESCE(j.frames_skipped, 0) AS frames_skipped,
+        COALESCE(j.events_detected, 0) AS events_detected,
+        j.error_message,
+        j.started_at,
+        j.completed_at,
+        j.updated_at
+    FROM videos v
+    JOIN cameras c ON v.camera_id = c.camera_id
+    LEFT JOIN LATERAL (
+        SELECT *
+        FROM processing_jobs pj
+        WHERE pj.video_id = v.video_id
+        ORDER BY pj.created_at DESC
+        LIMIT 1
+    ) j ON TRUE
+"""
+
+
+def list_videos(camera_id: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+
+    if camera_id and camera_id != "all":
+        clauses.append("v.camera_id = %s")
+        params.append(camera_id)
+    if status and status != "all":
+        clauses.append("j.status = %s")
+        params.append(status.lower())
+
+    where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = _VIDEO_JOIN_SELECT + where_sql + " ORDER BY v.uploaded_at DESC"
+
+    with get_connection() as conn:
+        return list(conn.execute(sql, tuple(params)).fetchall())
+
+
+def get_video_by_id(video_id: str) -> Optional[Dict[str, Any]]:
+    sql = _VIDEO_JOIN_SELECT + " WHERE v.video_id = %s::uuid"
+    with get_connection() as conn:
+        return conn.execute(sql, (video_id,)).fetchone()
+
+
+def delete_video_by_id(video_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Delete a video and its associated tracking sessions/events/jobs.
+    Returns paths that should be removed from storage.
+    """
+    media_sql = """
+        SELECT e.snapshot_path, e.clip_path
+        FROM events e
+        JOIN tracking_sessions ts ON e.session_id = ts.session_id
+        WHERE ts.video_id = %s::uuid
+    """
+    video_sql = """
+        SELECT video_id::text, storage_path, thumbnail_path
+        FROM videos
+        WHERE video_id = %s::uuid
+    """
+    delete_sessions_sql = "DELETE FROM tracking_sessions WHERE video_id = %s::uuid"
+    delete_video_sql = "DELETE FROM videos WHERE video_id = %s::uuid"
+
+    with db_transaction() as conn:
+        video_row = conn.execute(video_sql, (video_id,)).fetchone()
+        if not video_row:
+            return None
+        event_media = list(conn.execute(media_sql, (video_id,)).fetchall())
+        conn.execute(delete_sessions_sql, (video_id,))
+        conn.execute(delete_video_sql, (video_id,))
+
+    return {
+        "video": video_row,
+        "event_media": event_media,
+    }

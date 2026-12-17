@@ -5,7 +5,14 @@ import {
   renameInvestigation as renameInvestigationApi,
   sendInvestigationQuery,
 } from '@/services/investigationsService'
-import { deleteVideo as deleteVideoApi, uploadVideo as uploadVideoApi } from '@/services/videosService'
+import {
+  deleteVideo as deleteVideoApi,
+  getVideoStatus,
+  listCameras as listCamerasApi,
+  listVideos as listVideosApi,
+  uploadVideo as uploadVideoApi,
+} from '@/services/videosService'
+import { listEvidence as listEvidenceApi } from '@/services/evidenceService'
 import { API_CONFIG } from '@/services/endpoints'
 
 const STORAGE_KEY_INVESTIGATIONS = 'tracer_investigations_v1'
@@ -37,7 +44,13 @@ function readSavedSettings() {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY_SETTINGS)
     if (!raw) return defaults
-    return { ...defaults, ...JSON.parse(raw) }
+    const parsed = JSON.parse(raw)
+    // Keep env default useMockData=false authoritative if stored settings still pointed to old mock default
+    const merged = { ...defaults, ...parsed }
+    if (API_CONFIG.useMockData === false && parsed.apiBaseUrl === 'http://localhost:8000/api/v1') {
+      merged.apiBaseUrl = API_CONFIG.baseURL
+    }
+    return merged
   } catch {
     return defaults
   }
@@ -50,13 +63,16 @@ function deriveInvestigationTitle(query) {
 }
 
 export function TracerProvider({ children }) {
-  const [videos, setVideos] = useState(MOCK_VIDEOS)
-  const [evidence, setEvidence] = useState(MOCK_EVIDENCE)
+  const [settings, setSettings] = useState(readSavedSettings)
+  const [videos, setVideos] = useState(() => (settings.useMockData ? MOCK_VIDEOS : []))
+  const [evidence, setEvidence] = useState(() => (settings.useMockData ? MOCK_EVIDENCE : []))
+  const [apiCameras, setApiCameras] = useState(() => (settings.useMockData ? MOCK_CAMERAS : []))
   const [investigations, setInvestigations] = useState(readSavedInvestigations)
   const [activeInvestigationId, setActiveInvestigationId] = useState(null)
-  const [settings, setSettings] = useState(readSavedSettings)
   const [isQuerying, setIsQuerying] = useState(false)
   const [queryError, setQueryError] = useState(null)
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [syncError, setSyncError] = useState(null)
   const [searchOpen, setSearchOpen] = useState(false)
 
   // Track object URLs so we can revoke them when local uploads are deleted
@@ -100,11 +116,119 @@ export function TracerProvider({ children }) {
     return () => window.removeEventListener('keydown', handler)
   }, [])
 
+  const refreshBackendData = useCallback(async () => {
+    if (settings.useMockData) {
+      setApiCameras(MOCK_CAMERAS)
+      setVideos(MOCK_VIDEOS)
+      setEvidence(MOCK_EVIDENCE)
+      setSyncError(null)
+      return
+    }
+
+    setIsSyncing(true)
+    setSyncError(null)
+    try {
+      const [camsRes, vidsRes, evRes] = await Promise.all([
+        listCamerasApi(),
+        listVideosApi(),
+        listEvidenceApi(),
+      ])
+      setApiCameras(Array.isArray(camsRes.data) ? camsRes.data : [])
+      setVideos(Array.isArray(vidsRes.data) ? vidsRes.data : [])
+      setEvidence(Array.isArray(evRes.data) ? evRes.data : [])
+    } catch (err) {
+      setSyncError(err.message || 'Unable to connect to the FastAPI backend.')
+    } finally {
+      setIsSyncing(false)
+    }
+  }, [settings.useMockData, settings.apiBaseUrl])
+
+  useEffect(() => {
+    if (settings.useMockData) {
+      setApiCameras(MOCK_CAMERAS)
+      setVideos(MOCK_VIDEOS)
+      setEvidence(MOCK_EVIDENCE)
+      setSyncError(null)
+    } else {
+      setVideos([])
+      setEvidence([])
+      setApiCameras([])
+      refreshBackendData()
+    }
+  }, [settings.useMockData, settings.apiBaseUrl, refreshBackendData])
+
+  // Poll backend job status for queued/processing/uploaded videos
+  const pendingVideoKey = useMemo(() => {
+    if (settings.useMockData) return ''
+    return videos
+      .filter((v) => !v.is_mock && ['Uploaded', 'Queued', 'Processing'].includes(v.status))
+      .map((v) => v.video_id)
+      .sort()
+      .join(',')
+  }, [videos, settings.useMockData])
+
+  useEffect(() => {
+    if (settings.useMockData || !pendingVideoKey) return undefined
+    const ids = pendingVideoKey.split(',').filter(Boolean)
+    let cancelled = false
+
+    const pollOnce = async () => {
+      let finishedAny = false
+      const updates = new Map()
+      await Promise.all(
+        ids.map(async (videoId) => {
+          try {
+            const res = await getVideoStatus(videoId)
+            if (res.data) {
+              updates.set(videoId, res.data)
+              if (res.data.status === 'Completed' || res.data.status === 'Failed') {
+                finishedAny = true
+              }
+            }
+          } catch {
+            // Keep existing status on transient poll error
+          }
+        })
+      )
+      if (cancelled || updates.size === 0) return
+
+      setVideos((prev) =>
+        prev.map((v) => {
+          const patch = updates.get(v.video_id)
+          if (!patch) return v
+          return {
+            ...v,
+            status: patch.status,
+            raw_status: patch.raw_status,
+            progress: patch.progress,
+            session_id: patch.session_id ?? v.session_id,
+            frames_read: patch.frames_read,
+            frames_selected: patch.frames_selected,
+            frames_skipped: patch.frames_skipped,
+            events_detected: patch.events_detected,
+            error_message: patch.error_message,
+          }
+        })
+      )
+
+      if (finishedAny) {
+        refreshBackendData()
+      }
+    }
+
+    const timer = setInterval(pollOnce, 1500)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [pendingVideoKey, settings.useMockData, refreshBackendData])
+
   const cameras = useMemo(() => {
     const map = new Map()
-    MOCK_CAMERAS.forEach((cam) => map.set(cam.camera_id, cam))
+    const baseList = settings.useMockData ? MOCK_CAMERAS : apiCameras
+    baseList.forEach((cam) => map.set(cam.camera_id, cam))
     videos.forEach((v) => {
-      if (!map.has(v.camera_id)) {
+      if (v.camera_id && !map.has(v.camera_id)) {
         map.set(v.camera_id, {
           camera_id: v.camera_id,
           name: v.camera_name || v.camera_id,
@@ -113,7 +237,7 @@ export function TracerProvider({ children }) {
       }
     })
     return Array.from(map.values())
-  }, [videos])
+  }, [settings.useMockData, apiCameras, videos])
 
   const activeInvestigation = useMemo(
     () => investigations.find((item) => item.id === activeInvestigationId) || null,
@@ -245,14 +369,11 @@ export function TracerProvider({ children }) {
     )
   }, [])
 
-  const deleteInvestigationById = useCallback(
-    async (id) => {
-      await deleteInvestigationApi(id)
-      setInvestigations((prev) => prev.filter((inv) => inv.id !== id))
-      setActiveInvestigationId((curr) => (curr === id ? null : curr))
-    },
-    []
-  )
+  const deleteInvestigationById = useCallback(async (id) => {
+    await deleteInvestigationApi(id)
+    setInvestigations((prev) => prev.filter((inv) => inv.id !== id))
+    setActiveInvestigationId((curr) => (curr === id ? null : curr))
+  }, [])
 
   const uploadNewVideo = useCallback(async (file, metadata, onProgress) => {
     const res = await uploadVideoApi(file, metadata, onProgress)
@@ -260,7 +381,7 @@ export function TracerProvider({ children }) {
     if (record.clip_url && record.clip_url.startsWith('blob:')) {
       localObjectUrlsRef.current.add(record.clip_url)
     }
-    setVideos((prev) => [record, ...prev])
+    setVideos((prev) => [record, ...prev.filter((v) => v.video_id !== record.video_id)])
     return record
   }, [])
 
@@ -271,7 +392,14 @@ export function TracerProvider({ children }) {
           ? {
               ...v,
               status,
-              progress: status === 'Completed' ? 100 : status === 'Processing' ? extra.progress ?? 52 : status === 'Failed' ? 0 : 100,
+              progress:
+                status === 'Completed'
+                  ? 100
+                  : status === 'Processing'
+                    ? extra.progress ?? 52
+                    : status === 'Failed'
+                      ? 0
+                      : 100,
               ...extra,
             }
           : v
@@ -297,6 +425,7 @@ export function TracerProvider({ children }) {
   }, [])
 
   const resetDemoData = useCallback(() => {
+    setApiCameras(MOCK_CAMERAS)
     setVideos(MOCK_VIDEOS)
     setEvidence(MOCK_EVIDENCE)
     setInvestigations(INITIAL_INVESTIGATIONS)
@@ -315,8 +444,11 @@ export function TracerProvider({ children }) {
       settings,
       isQuerying,
       queryError,
+      isSyncing,
+      syncError,
       searchOpen,
       setSearchOpen,
+      refreshBackendData,
       startNewInvestigation,
       selectInvestigation,
       sendMessage,
@@ -338,7 +470,10 @@ export function TracerProvider({ children }) {
       settings,
       isQuerying,
       queryError,
+      isSyncing,
+      syncError,
       searchOpen,
+      refreshBackendData,
       startNewInvestigation,
       selectInvestigation,
       sendMessage,

@@ -14,6 +14,11 @@ const VIDEO_STATUS_META = {
     label: 'Processing',
     spin: true,
   },
+  Queued: {
+    variant: 'info',
+    icon: Clock3,
+    label: 'Queued',
+  },
   Uploaded: {
     variant: 'info',
     icon: Clock3,
@@ -27,7 +32,10 @@ const VIDEO_STATUS_META = {
 }
 
 export function VideoStatusBadge({ status }) {
-  const meta = VIDEO_STATUS_META[status] || VIDEO_STATUS_META.Uploaded
+  const normalized = status
+    ? status.charAt(0).toUpperCase() + status.slice(1).toLowerCase()
+    : 'Uploaded'
+  const meta = VIDEO_STATUS_META[normalized] || VIDEO_STATUS_META.Uploaded
   const Icon = meta.icon
   return (
     <Badge variant={meta.variant} className="font-medium">

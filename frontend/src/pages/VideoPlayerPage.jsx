@@ -31,7 +31,10 @@ import {
   formatDuration,
   formatFileSize,
   formatTimestampLabel,
+  getEventDisplaySummary,
 } from '@/lib/utils'
+import { getVideoById } from '@/services/videosService'
+import { getEvidenceById } from '@/services/evidenceService'
 
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2]
 
@@ -46,32 +49,68 @@ export function VideoPlayerPage() {
   const rawTime = searchParams.get('t')
   const requestedTime = rawTime !== null && rawTime !== '' ? Number(rawTime) : NaN
 
+  const [fetchedEvent, setFetchedEvent] = useState(null)
+  const [fetchedVideo, setFetchedVideo] = useState(null)
+
   const activeEvent = useMemo(
-    () => (eventId ? evidence.find((e) => e.event_id === eventId) || null : null),
-    [eventId, evidence]
+    () =>
+      eventId
+        ? evidence.find((e) => String(e.event_id) === String(eventId)) || fetchedEvent || null
+        : null,
+    [eventId, evidence, fetchedEvent]
   )
 
   const activeVideo = useMemo(() => {
-    if (videoId) return videos.find((v) => v.video_id === videoId) || null
-    if (activeEvent) return videos.find((v) => v.video_id === activeEvent.video_id) || null
+    if (videoId) return videos.find((v) => String(v.video_id) === String(videoId)) || fetchedVideo || null
+    if (activeEvent) {
+      return videos.find((v) => String(v.video_id) === String(activeEvent.video_id)) || fetchedVideo || null
+    }
     return null
-  }, [videoId, activeEvent, videos])
+  }, [videoId, activeEvent, videos, fetchedVideo])
+
+  useEffect(() => {
+    if (settings.useMockData) return undefined
+    let cancelled = false
+    if (eventId && !evidence.some((e) => String(e.event_id) === String(eventId))) {
+      getEvidenceById(eventId)
+        .then((res) => {
+          if (!cancelled && res.data) setFetchedEvent(res.data)
+        })
+        .catch(() => {})
+    }
+    const targetVidId = videoId || activeEvent?.video_id
+    if (targetVidId && !videos.some((v) => String(v.video_id) === String(targetVidId))) {
+      getVideoById(targetVidId)
+        .then((res) => {
+          if (!cancelled && res.data) setFetchedVideo(res.data)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [eventId, videoId, activeEvent?.video_id, evidence, videos, settings.useMockData])
 
   const relatedEvents = useMemo(() => {
     if (!activeVideo) return []
     return evidence
-      .filter((e) => e.video_id === activeVideo.video_id)
-      .sort((a, b) => a.timestamp_sec - b.timestamp_sec)
+      .filter((e) => String(e.video_id) === String(activeVideo.video_id))
+      .sort((a, b) => (a.timestamp_sec ?? 0) - (b.timestamp_sec ?? 0))
   }, [activeVideo, evidence])
 
-  const hasRealMedia = Boolean(activeEvent?.clip_url || activeVideo?.clip_url)
-  const mediaSrc = activeEvent?.clip_url || activeVideo?.clip_url || null
+  const playingExtractedClip = Boolean(activeEvent?.clip_url)
+  const mediaSrc = activeEvent?.clip_url || activeVideo?.clip_url || activeVideo?.video_url || null
+  const hasRealMedia = Boolean(mediaSrc)
   const previewThumb = activeEvent?.thumbnail_url || activeVideo?.thumbnail_url || null
 
-  const defaultDuration = activeVideo?.duration_sec || activeEvent?.duration_sec || 600
-  const initialTime = Number.isFinite(requestedTime) && requestedTime >= 0
-    ? requestedTime
-    : activeEvent?.timestamp_sec ?? 0
+  const defaultDuration = playingExtractedClip
+    ? 10
+    : activeVideo?.duration_sec || activeEvent?.duration_sec || 600
+  const initialTime = playingExtractedClip
+    ? 0
+    : Number.isFinite(requestedTime) && requestedTime >= 0
+      ? requestedTime
+      : activeEvent?.timestamp_sec ?? 0
 
   const [isPlaying, setIsPlaying] = useState(autoplayRequested)
   const [currentTime, setCurrentTime] = useState(initialTime)
@@ -81,9 +120,12 @@ export function VideoPlayerPage() {
 
   // Reset player position when navigating between events/videos
   useEffect(() => {
-    const nextDuration = activeVideo?.duration_sec || activeEvent?.duration_sec || 600
-    const nextStart =
-      Number.isFinite(requestedTime) && requestedTime >= 0
+    const nextDuration = playingExtractedClip
+      ? 10
+      : activeVideo?.duration_sec || activeEvent?.duration_sec || 600
+    const nextStart = playingExtractedClip
+      ? 0
+      : Number.isFinite(requestedTime) && requestedTime >= 0
         ? requestedTime
         : activeEvent?.timestamp_sec ?? 0
 
@@ -98,7 +140,7 @@ export function VideoPlayerPage() {
         videoRef.current.play().catch(() => setIsPlaying(false))
       }
     }
-  }, [eventId, videoId, activeEvent, activeVideo, autoplayRequested, requestedTime])
+  }, [eventId, videoId, activeEvent, activeVideo, autoplayRequested, requestedTime, playingExtractedClip])
 
   // Smooth simulated timeline progression for mock previews (when no MP4 blob/URL exists)
   useEffect(() => {
@@ -203,7 +245,20 @@ export function VideoPlayerPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            {activeEvent && (
+            {activeEvent && activeEvent.video_id && playingExtractedClip && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  navigate(`/videos/${activeEvent.video_id}?t=${activeEvent.timestamp_sec}&autoplay=1`)
+                }
+                className="rounded-xl"
+              >
+                <Target className="h-3.5 w-3.5" />
+                Full video @ {formatTimestampLabel(activeEvent.timestamp_sec)}
+              </Button>
+            )}
+            {activeEvent && !playingExtractedClip && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -255,7 +310,7 @@ export function VideoPlayerPage() {
                   <>
                     <img
                       src={previewThumb}
-                      alt={activeEvent?.vlm_caption || activeVideo?.filename || 'Recorded frame'}
+                      alt={getEventDisplaySummary(activeEvent) || activeVideo?.filename || 'Recorded frame'}
                       className={cn(
                         'h-full w-full object-cover transition-transform duration-700',
                         isPlaying && 'scale-[1.03]'
@@ -330,10 +385,11 @@ export function VideoPlayerPage() {
                     aria-label="Seek timeline"
                     className="absolute inset-0 z-[5] h-full w-full cursor-pointer opacity-0"
                   />
-                  {/* Clickable evidence timestamp pins on timeline */}
-                  {relatedEvents.map((evt) => {
-                    const leftPct = duration > 0 ? (evt.timestamp_sec / duration) * 100 : 0
-                    const isCurrent = activeEvent?.event_id === evt.event_id
+                  {/* Clickable evidence timestamp pins on timeline (shown on full source recording) */}
+                  {!playingExtractedClip &&
+                    relatedEvents.map((evt) => {
+                      const leftPct = duration > 0 ? (evt.timestamp_sec / duration) * 100 : 0
+                      const isCurrent = String(activeEvent?.event_id) === String(evt.event_id)
                     return (
                       <button
                         key={evt.event_id}
@@ -435,8 +491,14 @@ export function VideoPlayerPage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <p className="text-[14px] leading-relaxed text-[#26263A]">
-                    {activeEvent.vlm_caption}
+                    {getEventDisplaySummary(activeEvent)}
                   </p>
+                  {!activeEvent.vlm_caption && (
+                    <p className="text-[11.5px] text-muted-foreground">
+                      Zone: <span className="font-mono text-foreground">{activeEvent.zone_name}</span> · VLM
+                      caption is NULL in Pipeline A (populated in a later stage).
+                    </p>
+                  )}
                   {activeEvent.detected_objects?.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Tag className="mr-1 h-3.5 w-3.5 text-muted-foreground" />
@@ -551,7 +613,7 @@ export function VideoPlayerPage() {
                 </CardHeader>
                 <CardContent className="space-y-2">
                   {relatedEvents.map((evt) => {
-                    const isSelected = activeEvent?.event_id === evt.event_id
+                    const isSelected = String(activeEvent?.event_id) === String(evt.event_id)
                     return (
                       <button
                         key={evt.event_id}
@@ -570,7 +632,9 @@ export function VideoPlayerPage() {
                           </span>
                           <EventTypeBadge eventType={evt.event_type} />
                         </div>
-                        <p className="line-clamp-2 text-[12px] text-[#38384F]">{evt.vlm_caption}</p>
+                        <p className="line-clamp-2 text-[12px] text-[#38384F]">
+                          {getEventDisplaySummary(evt)}
+                        </p>
                       </button>
                     )
                   })}

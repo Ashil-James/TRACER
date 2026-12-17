@@ -6,11 +6,12 @@ import { Button } from '@/components/ui/button'
 import { EvidenceThumbnail } from '@/components/shared/EvidenceThumbnail'
 import { EventTypeBadge } from '@/components/shared/StatusBadge'
 import { useTracer } from '@/context/TracerContext'
-import { cn, formatConfidence, formatTimestampLabel } from '@/lib/utils'
+import { cn, formatConfidence, formatTimestampLabel, getEventDisplaySummary } from '@/lib/utils'
 
 export function EvidenceCard({ evidence, compact = false, className }) {
   const navigate = useNavigate()
   const { settings } = useTracer()
+  const summaryText = getEventDisplaySummary(evidence)
 
   const confidenceLabel =
     settings.showConfidenceScores && typeof evidence.confidence === 'number'
@@ -36,7 +37,7 @@ export function EvidenceCard({ evidence, compact = false, className }) {
       >
         <EvidenceThumbnail
           src={evidence.thumbnail_url}
-          alt={evidence.vlm_caption}
+          alt={summaryText}
           cameraId={evidence.camera_id}
           timestampSec={evidence.timestamp_sec}
           showPlayOverlay
@@ -57,7 +58,7 @@ export function EvidenceCard({ evidence, compact = false, className }) {
         </div>
 
         <p className="line-clamp-2 text-[13px] leading-relaxed text-[#222233]">
-          {evidence.vlm_caption}
+          {summaryText}
         </p>
 
         <div className="mt-3 space-y-1.5 rounded-xl bg-[#F8F8FB] p-2.5 text-[11.5px] text-[#525268]">

@@ -1,0 +1,26 @@
+# T.R.A.C.E.R. Pipeline A Backend Dependencies
+# Verified on Python 3.11.4 (Windows)
+
+# Web framework & API
+fastapi==0.168.1
+uvicorn[standard]==0.58.0
+python-multipart==0.0.35
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+
+# PostgreSQL (psycopg3 + pool)
+psycopg[binary,pool]==3.3.10
+psycopg-pool==3.3.4
+
+# Computer vision, object detection, tracking, and zone geometry
+numpy==2.4.6
+opencv-python==5.1.0.95
+ultralytics==8.4.244
+lap==0.5.14
+supervision==0.34.0
+imageio-ffmpeg==0.8.2
+
+# Testing
+pytest==9.2.0
+httpx==0.29.0

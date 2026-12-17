@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+from functools import lru_cache
+import os
+from pathlib import Path
+from typing import List
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_DIR.parent
+
+# Keep Ultralytics settings/cache inside the workspace so restricted/sandboxed
+# environments do not fail trying to access AppData\Roaming\Ultralytics.
+_ULTRALYTICS_DIR = BACKEND_DIR / ".ultralytics"
+_ULTRALYTICS_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("YOLO_CONFIG_DIR", str(_ULTRALYTICS_DIR))
+
+
+def _resolve_dir_path(raw: str) -> Path:
+    path = Path(raw)
+    if path.is_absolute():
+        return path
+    return (BACKEND_DIR / path).resolve()
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and .env files."""
+
+    model_config = SettingsConfigDict(
+        env_file=(str(REPO_ROOT / ".env"), str(BACKEND_DIR / ".env")),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Application
+    app_name: str = "TRACER Pipeline A API"
+    app_env: str = "development"
+    log_level: str = "INFO"
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+
+    # Database
+    database_url: str = Field(
+        default="postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5432/tracer_db"
+    )
+    db_pool_min_size: int = 2
+    db_pool_max_size: int = 10
+    run_migrations_on_startup: bool = True
+
+    # CORS
+    allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # Storage paths
+    storage_dir: str = "../storage"
+    uploads_dir: str = "../storage/uploads"
+    snapshots_dir: str = "../storage/snapshots"
+    clips_dir: str = "../storage/clips"
+
+    # Upload validation
+    max_upload_size_mb: int = 500
+    allowed_video_extensions: str = "mp4"
+
+    # Motion filtering (MOG2)
+    mog2_history: int = 500
+    mog2_var_threshold: float = 25.0
+    mog2_detect_shadows: bool = True
+    motion_threshold: float = 0.004
+    motion_warmup_frames: int = 5
+    motion_downscale_width: int = 640
+    motion_morph_kernel_size: int = 3
+
+    # Inference sampling & stationary track preservation
+    inference_sample_fps: float = 5.0
+    stationary_heartbeat_fps: float = 1.0
+    idle_anchor_check_sec: float = 5.0
+
+    # YOLO Object Detection
+    yolo_model_path: str = "yolo11n.pt"
+    yolo_device: str = "auto"
+    yolo_confidence_threshold: float = 0.35
+    yolo_iou_threshold: float = 0.45
+    yolo_image_size: int = 640
+    yolo_allowed_classes: str = (
+        "person,bicycle,car,motorcycle,bus,truck,"
+        "backpack,handbag,suitcase,bottle,laptop,cell phone"
+    )
+
+    # ByteTrack Tracking
+    track_activation_threshold: float = 0.35
+    track_lost_buffer_sec: float = 3.0
+    track_min_matching_threshold: float = 0.8
+
+    # Zone scaling fallback
+    default_zone_ref_width: int = 1280
+    default_zone_ref_height: int = 720
+
+    # Event rules & deduplication
+    loitering_duration_sec: float = 8.0
+    missed_detection_grace_sec: float = 2.5
+    event_cooldown_sec: float = 5.0
+    general_activity_min_detections: int = 3
+    general_activity_min_duration_sec: float = 1.0
+    object_association_iou_threshold: float = 0.05
+
+    # Snapshot & rolling clip settings
+    clip_pre_event_sec: float = 5.0
+    clip_post_event_sec: float = 2.5
+    clip_max_duration_sec: float = 30.0
+    clip_max_width: int = 960
+    clip_max_height: int = 540
+    clip_codec_preference: str = "ffmpeg_h264"
+    jpeg_quality: int = 90
+
+    # Worker
+    worker_poll_interval_sec: float = 0.5
+    progress_update_interval_frames: int = 15
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str | None) -> str:
+        default_url = "postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5432/tracer_db"
+        if not value or not str(value).strip():
+            return default_url
+        cleaned = str(value).strip().strip('"').strip("'")
+        if not cleaned:
+            return default_url
+        if cleaned.startswith("postgres://"):
+            cleaned = "postgresql://" + cleaned[len("postgres://") :]
+        return cleaned
+
+    @property
+    def cors_origins(self) -> List[str]:
+        return [item.strip() for item in self.allowed_origins.split(",") if item.strip()]
+
+    @property
+    def allowed_extensions_set(self) -> set[str]:
+        return {
+            ext.strip().lower().lstrip(".")
+            for ext in self.allowed_video_extensions.split(",")
+            if ext.strip()
+        }
+
+    @property
+    def allowed_classes_set(self) -> set[str]:
+        return {
+            cls_name.strip().lower()
+            for cls_name in self.yolo_allowed_classes.split(",")
+            if cls_name.strip()
+        }
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def storage_root_path(self) -> Path:
+        return _resolve_dir_path(self.storage_dir)
+
+    @property
+    def uploads_path(self) -> Path:
+        return _resolve_dir_path(self.uploads_dir)
+
+    @property
+    def snapshots_path(self) -> Path:
+        return _resolve_dir_path(self.snapshots_dir)
+
+    @property
+    def clips_path(self) -> Path:
+        return _resolve_dir_path(self.clips_dir)
+
+    @property
+    def migrations_path(self) -> Path:
+        return REPO_ROOT / "db" / "migrations"
+
+    @property
+    def models_path(self) -> Path:
+        return BACKEND_DIR / "models"
+
+    @property
+    def resolved_yolo_model_path(self) -> Path:
+        candidate = Path(self.yolo_model_path)
+        if candidate.is_absolute():
+            return candidate
+        if candidate.exists():
+            return candidate.resolve()
+        return (self.models_path / candidate).resolve()
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

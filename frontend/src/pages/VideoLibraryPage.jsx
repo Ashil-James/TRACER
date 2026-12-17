@@ -39,7 +39,7 @@ import { cn, formatDuration, formatFileSize, formatShortDate } from '@/lib/utils
 
 export function VideoLibraryPage() {
   const navigate = useNavigate()
-  const { videos, cameras, deleteVideoById } = useTracer()
+  const { videos, cameras, deleteVideoById, settings } = useTracer()
 
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -79,7 +79,7 @@ export function VideoLibraryPage() {
   }, [videos, query, statusFilter, cameraFilter, sortBy])
 
   const counts = useMemo(() => {
-    const map = { all: videos.length, Completed: 0, Processing: 0, Uploaded: 0, Failed: 0 }
+    const map = { all: videos.length, Completed: 0, Processing: 0, Queued: 0, Uploaded: 0, Failed: 0 }
     videos.forEach((v) => {
       if (map[v.status] != null) map[v.status] += 1
     })
@@ -117,7 +117,7 @@ export function VideoLibraryPage() {
 
         {/* Status Quick Summary Chips */}
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          {['all', 'Completed', 'Processing', 'Uploaded', 'Failed'].map((status) => (
+          {['all', 'Completed', 'Processing', 'Queued', 'Uploaded', 'Failed'].map((status) => (
             <button
               key={status}
               type="button"
@@ -260,9 +260,9 @@ export function VideoLibraryPage() {
 
                   {vid.status === 'Processing' && (
                     <div className="mt-2.5 space-y-1">
-                      <Progress value={vid.progress || 50} className="h-1.5" />
+                      <Progress value={vid.progress || 0} className="h-1.5" />
                       <p className="text-[11px] text-lavender-700">
-                        Processing… {vid.progress || 50}%
+                        Processing… {vid.progress || 0}%
                       </p>
                     </div>
                   )}
@@ -391,8 +391,10 @@ export function VideoLibraryPage() {
             <DialogTitle>Delete recording?</DialogTitle>
             <DialogDescription>
               This will remove{' '}
-              <span className="font-medium text-foreground">{pendingDelete?.filename}</span> and any
-              associated mock evidence records from this browser session.
+              <span className="font-medium text-foreground">{pendingDelete?.filename}</span>{' '}
+              {settings.useMockData
+                ? 'and any associated mock evidence records from this browser session.'
+                : 'and its associated tracking session, detected events, snapshots, and clips from PostgreSQL and local storage.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
