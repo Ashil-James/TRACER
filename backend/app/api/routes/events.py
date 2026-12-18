@@ -31,6 +31,7 @@ def _row_to_event_response(row: dict) -> EventResponse:
         duration_sec=row.get("duration_sec"),
         local_track_id=row["local_track_id"],
         global_track_id=row["global_track_id"],
+        primary_class=row.get("primary_class"),
         event_type=row["event_type"],
         zone_name=row["zone_name"],
         start_timestamp=row["start_timestamp"],

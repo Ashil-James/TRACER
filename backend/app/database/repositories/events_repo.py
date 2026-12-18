@@ -140,6 +140,7 @@ _EVENT_SELECT_JOIN = """
         v.title AS video_title,
         v.duration_sec AS duration_sec,
         e.local_track_id,
+        e.detected_objects[1] AS primary_class,
         e.global_track_id,
         e.event_type,
         e.zone_name,
@@ -198,6 +199,14 @@ def list_events(
     if session_id:
         clauses.append("e.session_id = %s::uuid")
         params.append(session_id)
+    else:
+        # Keep partial failures and previous runs of a recording out of retrieval.
+        # Seed and standalone camera sessions have no uploaded video.
+        clauses.append("""(ts.video_id IS NULL OR e.session_id = (
+            SELECT pj.session_id FROM processing_jobs pj
+            WHERE pj.video_id = ts.video_id AND pj.status = 'completed'
+            ORDER BY pj.created_at DESC LIMIT 1
+        ))""")
 
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (

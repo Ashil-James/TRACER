@@ -140,6 +140,7 @@ _VIDEO_JOIN_SELECT = """
         COALESCE(j.frames_selected, 0) AS frames_selected,
         COALESCE(j.frames_skipped, 0) AS frames_skipped,
         COALESCE(j.events_detected, 0) AS events_detected,
+        tc.track_counts,
         j.error_message,
         j.started_at,
         j.completed_at,
@@ -153,6 +154,7 @@ _VIDEO_JOIN_SELECT = """
         ORDER BY pj.created_at DESC
         LIMIT 1
     ) j ON TRUE
+    LEFT JOIN session_track_counts tc ON tc.session_id = j.session_id
 """
 
 

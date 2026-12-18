@@ -23,6 +23,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EventTypeBadge, VideoStatusBadge } from '@/components/shared/StatusBadge'
 import { EmptyState } from '@/components/shared/EmptyState'
+import { TrackOverlay } from '@/components/shared/TrackOverlay'
+import { trackSummary } from '@/lib/tracks'
 import { useTracer } from '@/context/TracerContext'
 import {
   cn,
@@ -33,7 +35,8 @@ import {
   formatTimestampLabel,
   getEventDisplaySummary,
 } from '@/lib/utils'
-import { getVideoById } from '@/services/videosService'
+import { getVideoById, reprocessVideo } from '@/services/videosService'
+import { toast } from 'sonner'
 import { getEvidenceById } from '@/services/evidenceService'
 
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2]
@@ -42,7 +45,7 @@ export function VideoPlayerPage() {
   const { eventId, videoId } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const { videos, evidence, settings, startNewInvestigation } = useTracer()
+  const { videos, evidence, settings, startNewInvestigation, refreshBackendData, isSyncing } = useTracer()
 
   const videoRef = useRef(null)
   const autoplayRequested = searchParams.get('autoplay') === '1'
@@ -61,11 +64,10 @@ export function VideoPlayerPage() {
   )
 
   const activeVideo = useMemo(() => {
-    if (videoId) return videos.find((v) => String(v.video_id) === String(videoId)) || fetchedVideo || null
-    if (activeEvent) {
-      return videos.find((v) => String(v.video_id) === String(activeEvent.video_id)) || fetchedVideo || null
-    }
-    return null
+    const id = videoId || activeEvent?.video_id
+    if (!id) return null
+    return videos.find((v) => String(v.video_id) === String(id)) ||
+      (String(fetchedVideo?.video_id) === String(id) ? fetchedVideo : null)
   }, [videoId, activeEvent, videos, fetchedVideo])
 
   useEffect(() => {
@@ -117,6 +119,23 @@ export function VideoPlayerPage() {
   const [duration, setDuration] = useState(defaultDuration)
   const [muted, setMuted] = useState(false)
   const [playbackRate, setPlaybackRate] = useState(1)
+  const [showTracks, setShowTracks] = useState(true)
+  const [queueing, setQueueing] = useState(false)
+  const counts = activeVideo?.track_counts
+  const hasTracks = hasRealMedia && !playingExtractedClip && counts && Object.keys(counts).length > 0
+
+  async function reprocess() {
+    setQueueing(true)
+    try {
+      await reprocessVideo(activeVideo.video_id)
+      await refreshBackendData()
+      toast.success('Recording queued for tracking')
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setQueueing(false)
+    }
+  }
 
   // Reset player position when navigating between events/videos
   useEffect(() => {
@@ -140,7 +159,7 @@ export function VideoPlayerPage() {
         videoRef.current.play().catch(() => setIsPlaying(false))
       }
     }
-  }, [eventId, videoId, activeEvent, activeVideo, autoplayRequested, requestedTime, playingExtractedClip])
+  }, [eventId, videoId, mediaSrc, activeEvent?.timestamp_sec, activeVideo?.duration_sec, autoplayRequested, requestedTime, playingExtractedClip])
 
   // Smooth simulated timeline progression for mock previews (when no MP4 blob/URL exists)
   useEffect(() => {
@@ -196,6 +215,7 @@ export function VideoPlayerPage() {
   }
 
   if (!activeEvent && !activeVideo) {
+    if (isSyncing) return <p className="p-6 text-sm text-muted-foreground">Loading recording…</p>
     return (
       <div className="flex h-full items-center justify-center p-8">
         <EmptyState
@@ -294,6 +314,7 @@ export function VideoPlayerPage() {
                   <video
                     ref={videoRef}
                     src={mediaSrc}
+                    poster={previewThumb || undefined}
                     muted={muted}
                     playsInline
                     className="h-full w-full object-contain"
@@ -328,6 +349,8 @@ export function VideoPlayerPage() {
                   </div>
                 )}
 
+                {hasTracks && <TrackOverlay videoRef={videoRef} video={activeVideo} visible={showTracks} />}
+
                 {/* Subtle top-left camera metadata overlay (no LIVE indicator) */}
                 <div className="pointer-events-none absolute left-3.5 top-3.5 flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/60 px-2.5 py-1 font-mono text-[11px] font-medium text-white backdrop-blur-sm">
@@ -351,6 +374,7 @@ export function VideoPlayerPage() {
                   <div
                     className={cn(
                       'flex h-14 w-14 items-center justify-center rounded-full bg-white/90 text-[#171723] shadow-lg backdrop-blur-sm transition-all',
+                        hasTracks && showTracks && 'absolute bottom-3 right-3 h-10 w-10',
                       isPlaying
                         ? 'opacity-0 group-hover:opacity-100'
                         : 'opacity-100 hover:scale-105'
@@ -452,6 +476,19 @@ export function VideoPlayerPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {hasTracks && (
+                      <button
+                        type="button"
+                        aria-pressed={showTracks}
+                        onClick={() => setShowTracks((prev) => !prev)}
+                        className={cn(
+                          'rounded-lg px-2.5 py-1.5 text-xs font-medium',
+                          showTracks ? 'bg-lavender-200 text-[#181826]' : 'bg-white/10 hover:bg-white/20'
+                        )}
+                      >
+                        Track boxes
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={cycleSpeed}
@@ -519,6 +556,48 @@ export function VideoPlayerPage() {
 
           {/* Metadata & Timeline Events Column */}
           <div className="space-y-4 lg:col-span-4">
+            {!settings.useMockData && videoId && activeVideo && !counts && (
+              <Card className="border-[#EAE9F2] shadow-xs">
+                <CardContent className="space-y-2 pt-5 text-sm">
+                  {['Queued', 'Processing'].includes(activeVideo.status) ? (
+                    <p>Tracking people and objects… {activeVideo.progress}%</p>
+                  ) : (
+                    <>
+                      <p className="text-muted-foreground">
+                        {activeVideo.status === 'Failed' ? 'Processing failed.' : 'No track counts are available for this recording.'}
+                        {' '}Reprocess to generate tracks and refresh the indexed events.
+                      </p>
+                      <Button size="sm" variant="outline" onClick={reprocess} disabled={queueing}>
+                        {queueing ? 'Queueing…' : 'Reprocess video'}
+                      </Button>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+            {counts && (
+              <Card className="border-[#EAE9F2] shadow-xs">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-[15px]">Tracks in full recording</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  <p className="text-sm font-medium">{trackSummary(counts)}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(counts).filter(([name]) => name !== 'person').map(([name, count]) => (
+                      <Badge key={name} variant="secondary">{name} × {count}</Badge>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Each confirmed track counts once across all events. Long gaps can split a track.
+                  </p>
+                  {videoId && !settings.useMockData && (
+                    <Button size="sm" variant="outline" onClick={reprocess} disabled={queueing}>
+                      {queueing ? 'Queueing…' : 'Reprocess video'}
+                    </Button>
+                  )}
+                </CardContent>
+              </Card>
+            )}
             <Card className="border-[#EAE9F2] shadow-xs">
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between gap-2">

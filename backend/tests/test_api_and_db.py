@@ -213,6 +213,17 @@ def test_end_to_end_upload_yolo_bytetrack_zones_media_and_postgres(
         assert final_status["frames_read"] == 65
         assert final_status["frames_selected"] >= 1
         assert final_status["events_detected"] >= 1
+        assert final_status["track_counts"] == {"person": 1}
+        assert api_client.get(f"/api/videos/{video_id}").json()["track_counts"] == {"person": 1}
+        track_response = api_client.get(f"/api/videos/{video_id}/tracks")
+        assert track_response.status_code == 200
+        tracks = track_response.json()
+        assert len(tracks) == 1 and tracks[0]["class_name"] == "person"
+        samples = tracks[0]["samples"]
+        assert len(samples) >= 2
+        assert samples[0][0] == pytest.approx(tracks[0]["first_seen_sec"])
+        assert samples[-1][0] == pytest.approx(tracks[0]["last_seen_sec"])
+        assert all(0 <= x1 < x2 <= 1280 and 0 <= y1 < y2 <= 720 for _, x1, y1, x2, y2 in samples)
         session_id = final_status["session_id"]
         assert session_id is not None
 
@@ -247,6 +258,8 @@ def test_end_to_end_upload_yolo_bytetrack_zones_media_and_postgres(
                 "general_activity",
             }
             assert "person" in evt["detected_objects"]
+            assert evt["primary_class"] == "person"
+            assert evt["local_track_id"] == tracks[0]["local_track_id"]
             assert 0.0 < evt["confidence"] <= 1.0
             assert evt["vlm_caption"] is None
 
@@ -284,6 +297,24 @@ def test_end_to_end_upload_yolo_bytetrack_zones_media_and_postgres(
 
         # Verify entry crossing was detected on cam_main_gate's entry_line
         assert any(e["event_type"] == "entry" and e["zone_name"] == "entry_line" for e in events)
+
+        # Reindexing a stored recording replaces the default query results while
+        # keeping the old session available for explicit audit requests.
+        retry = api_client.post(f"/api/videos/{video_id}/reprocess")
+        assert retry.status_code == 202 and retry.json()["job_id"] != uploaded["job_id"]
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            updated = api_client.get(f"/api/videos/{video_id}/status").json()
+            if updated["status"] in ("completed", "failed"):
+                break
+            time.sleep(.4)
+        assert updated["status"] == "completed", updated
+        assert updated["session_id"] != session_id
+        assert updated["track_counts"] == {"person": 1}
+        current = api_client.get("/api/events", params={"video_id": video_id}).json()
+        assert {e["session_id"] for e in current} == {updated["session_id"]}
+        previous = api_client.get("/api/events", params={"session_id": session_id}).json()
+        assert [e["event_id"] for e in previous] == [e["event_id"] for e in events]
     finally:
         if video_id is not None:
             del_resp = api_client.delete(f"/api/videos/{video_id}")

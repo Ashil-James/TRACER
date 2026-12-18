@@ -8,8 +8,8 @@ import uuid
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
 
 from app.core.config import get_settings
-from app.database.repositories import cameras_repo, jobs_repo, videos_repo
-from app.schemas.video import VideoDetailResponse, VideoStatusResponse, VideoUploadResponse
+from app.database.repositories import cameras_repo, jobs_repo, tracks_repo, videos_repo
+from app.schemas.video import ObjectTrackResponse, VideoDetailResponse, VideoStatusResponse, VideoUploadResponse
 from app.services.storage.cloudinary_storage import (
     CloudinaryStorageError,
     CloudinaryStorageService,
@@ -55,6 +55,15 @@ def _validate_uuid(value: str, field_name: str = "video_id") -> str:
         ) from exc
 
 
+def _track_counts(row: dict) -> Optional[dict[str, int]]:
+    # A failed/partial job or legacy recording without track data is unknown.
+    if row["status"] != "completed":
+        return None
+    if not row.get("events_detected"):
+        return {}
+    return row.get("track_counts")
+
+
 def _row_to_video_detail(row: dict) -> VideoDetailResponse:
     settings = get_settings()
     thumb_url = row.get("thumbnail_cloudinary_url") or build_media_url(
@@ -88,6 +97,7 @@ def _row_to_video_detail(row: dict) -> VideoDetailResponse:
         frames_selected=int(row.get("frames_selected") or 0),
         frames_skipped=int(row.get("frames_skipped") or 0),
         events_detected=int(row.get("events_detected") or 0),
+        track_counts=_track_counts(row),
         error_message=row.get("error_message"),
         recorded_at=row.get("recorded_at"),
         uploaded_at=row["uploaded_at"],
@@ -301,11 +311,35 @@ def get_video_status(video_id: str) -> VideoStatusResponse:
         frames_selected=int(job["frames_selected"]),
         frames_skipped=int(job["frames_skipped"]),
         events_detected=int(job["events_detected"]),
+        track_counts=_track_counts(job),
         error_message=job.get("error_message"),
         started_at=job.get("started_at"),
         completed_at=job.get("completed_at"),
         updated_at=job.get("updated_at"),
     )
+
+
+@router.post("/{video_id}/reprocess", response_model=VideoStatusResponse, status_code=202)
+def reprocess_video(video_id: str, request: Request) -> VideoStatusResponse:
+    valid_id = _validate_uuid(video_id)
+    if not videos_repo.get_video_by_id(valid_id):
+        raise HTTPException(status_code=404, detail="Video not found.")
+    job = jobs_repo.queue_reprocessing(valid_id)
+    if not job:
+        raise HTTPException(status_code=409, detail="This recording is already queued or processing.")
+    request.app.state.video_worker.enqueue(job_id=job["job_id"], video_id=valid_id)
+    return VideoStatusResponse(**job)
+
+
+@router.get("/{video_id}/tracks", response_model=List[ObjectTrackResponse])
+def get_video_tracks(video_id: str) -> list[dict]:
+    """Confirmed tracks for the latest job, with time and source-pixel XYXY samples."""
+    job = jobs_repo.get_latest_job_by_video_id(_validate_uuid(video_id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Video or processing job not found.")
+    if _track_counts(job) is None or not job.get("session_id"):
+        raise HTTPException(status_code=409, detail="This video has no completed track index.")
+    return tracks_repo.list_tracks(job["session_id"])
 
 
 @router.get("/{video_id}", response_model=VideoDetailResponse)

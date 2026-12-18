@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
+import cv2
 import numpy as np
 import supervision as sv
 
-from app.services.detection.yolo_detector import DetectionItem, FrameDetections
+from app.services.detection.yolo_detector import DetectionItem, FrameDetections, tracking_group
 
 _BACKEND_DIR = Path(__file__).resolve().parents[3]
 os.environ.setdefault("YOLO_CONFIG_DIR", str(_BACKEND_DIR / ".ultralytics"))
@@ -61,7 +63,7 @@ def _is_near_or_inside(
     obj_box: Tuple[float, float, float, float],
     iou_threshold: float = 0.05,
 ) -> bool:
-    """Associate carried items/vehicles overlapping or centered inside an expanded person box."""
+    """Check carried items overlapping or centered inside an expanded person box."""
     if _bbox_iou(person_box, obj_box) >= iou_threshold:
         return True
     px1, py1, px2, py2 = person_box
@@ -83,12 +85,48 @@ class TrackedObject:
     bbox_xyxy: Tuple[float, float, float, float]
     footpoint: Tuple[float, float]
     associated_classes: List[str] = field(default_factory=list)
+    is_strong: bool = True
 
 
 @dataclass
 class TrackedFrameResult:
     tracks: List[TrackedObject]
     sv_detections: sv.Detections
+
+
+@dataclass
+class _Identity:
+    track_id: int
+    class_id: int
+    class_name: str
+    last_seen: float
+    box: Tuple[float, float, float, float]
+    color: Optional[np.ndarray] = None
+    strong_hits: int = 0
+    last_step: int = 0
+    class_scores: Counter = field(default_factory=Counter)
+    nearby_person: Optional[int] = None
+    nearby_hits: int = 0
+
+    def observe_label(self, item: DetectionItem) -> None:
+        # Let repeated strong evidence correct the first label within a family
+        # (e.g. truck vs car). A single conflicting frame cannot switch it.
+        self.class_scores[(item.class_id, item.class_name)] += item.confidence
+        self.strong_hits += 1
+        if self.strong_hits >= 3:
+            (self.class_id, self.class_name), _ = self.class_scores.most_common(1)[0]
+
+
+def _center_color(frame: Optional[np.ndarray], box: tuple) -> Optional[np.ndarray]:
+    """Coarse, transient color check to reject dissimilar track fragments."""
+    if frame is None:
+        return None
+    x1, y1, x2, y2 = box
+    dx, dy = (x2 - x1) * 0.25, (y2 - y1) * 0.2
+    crop = frame[max(0, int(y1 + dy)):int(y1 + 2.5 * dy), max(0, int(x1 + dx)):int(x2 - dx)]
+    if not crop.size:
+        return None
+    return np.array(cv2.mean(crop)[:3])
 
 
 class ByteTrackSessionTracker:
@@ -103,6 +141,7 @@ class ByteTrackSessionTracker:
         track_low_threshold: float = 0.1,
         track_buffer_steps: int = 15,
         match_threshold: float = 0.8,
+        track_lost_buffer_sec: float = 3.0,
         object_association_iou: float = 0.05,
     ) -> None:
         self.track_activation_threshold = float(track_activation_threshold)
@@ -110,7 +149,8 @@ class ByteTrackSessionTracker:
         self.track_buffer_steps = max(3, int(track_buffer_steps))
         self.match_threshold = float(match_threshold)
         self.object_association_iou = float(object_association_iou)
-        self._tracker = self._create_tracker()
+        self.track_lost_buffer_sec = float(track_lost_buffer_sec)
+        self.reset()
 
     def _create_tracker(self) -> BYTETracker:
         args = SimpleNamespace(
@@ -125,82 +165,136 @@ class ByteTrackSessionTracker:
 
     def reset(self) -> None:
         """Reset tracker state cleanly between sessions."""
-        self._tracker = self._create_tracker()
+        self._trackers: Dict[str, BYTETracker] = {}
+        self._identities: Dict[Tuple[str, int], _Identity] = {}
+        self._next_id = 1
+        self._step = 0
+
+    def _recover(
+        self, item: DetectionItem, color: Optional[np.ndarray], visible: set[Tuple[str, int]]
+    ) -> Optional[_Identity]:
+        """Reconnect a new raw ID only to an unambiguous, currently absent track."""
+        candidates = []
+        for key, previous in self._identities.items():
+            if key in visible or previous.class_id != item.class_id or previous.strong_hits < 2:
+                continue
+            has_color = color is not None and previous.color is not None
+            if _bbox_iou(previous.box, item.bbox_xyxy) < (0.30 if has_color else 0.50):
+                continue
+            if has_color:
+                if np.mean(np.abs(color - previous.color)) > 50:
+                    continue
+            candidates.append(key)
+        if len(candidates) != 1:
+            return None
+        return self._identities.pop(candidates[0])
 
     def update(
         self,
         detections: FrameDetections,
         frame_bgr: Optional[np.ndarray] = None,
+        *,
+        timestamp_sec: Optional[float] = None,
     ) -> TrackedFrameResult:
-        """
-        Update ByteTrack with the current frame's detections and return tracked objects
-        plus a supervision.Detections object carrying tracker_id values.
-        """
-        boxes = _TrackerBoxes(detections.xyxy, detections.confidence, detections.class_id)
-        tracked_rows = self._tracker.update(boxes, img=frame_bgr)
+        # ByteTrack associates solely by geometry. Separate unrelated classes so a
+        # bicycle, bag or vehicle cannot take over the track of a person.
+        self._step += 1
+        now = self._step if timestamp_sec is None else timestamp_sec
+        lifetime = self.track_buffer_steps if timestamp_sec is None else self.track_lost_buffer_sec
+        self._identities = {
+            key: state for key, state in self._identities.items() if now - state.last_seen <= lifetime
+        }
+        grouped: Dict[str, List[DetectionItem]] = defaultdict(list)
+        for item in detections.items:
+            group = tracking_group(item.class_name)
+            grouped[group].append(item)
+            if group not in self._trackers and item.confidence >= self.track_activation_threshold:
+                self._trackers[group] = self._create_tracker()
 
-        if tracked_rows is None or len(tracked_rows) == 0:
-            return TrackedFrameResult(tracks=[], sv_detections=sv.Detections.empty())
+        # Advance even the groups with no matches. Raw IDs are private to each tracker.
+        observations: Dict[Tuple[str, int], DetectionItem] = {}
+        for group, tracker in self._trackers.items():
+            current = FrameDetections.from_items(grouped[group])
+            boxes = _TrackerBoxes(current.xyxy, current.confidence, current.class_id)
+            for row in tracker.update(boxes, img=frame_bgr):
+                observations[(group, int(row[4]))] = current.items[int(row[7])]
 
-        # Build lookup from detection index to class name
-        det_items: List[DetectionItem] = detections.items
-        cls_id_to_name: Dict[int, str] = {item.class_id: item.class_name for item in det_items}
-
-        xyxy_list: List[List[float]] = []
-        conf_list: List[float] = []
-        cls_list: List[int] = []
-        tid_list: List[int] = []
+        visible = set(observations)
         tracks: List[TrackedObject] = []
+        for key, item in observations.items():
+            state = self._identities.get(key)
+            strong = item.confidence >= self.track_activation_threshold
+            color = _center_color(frame_bgr, item.bbox_xyxy) if strong else None
+            # ByteTrack can also reuse its own lost ID when a different subject
+            # occupies the same spot. Only veto it across an actual gap.
+            if (
+                state is not None and self._step > state.last_step + 1
+                and color is not None and state.color is not None
+                and np.mean(np.abs(color - state.color)) > 75
+            ):
+                del self._identities[key]
+                state = None
+            if state is None:
+                # A raw ID can survive many seconds of idle sampling. Never let a
+                # weak observation restart an expired identity.
+                if not strong:
+                    continue
+                state = self._recover(item, color, visible)
+                if state is None:
+                    state = _Identity(self._next_id, item.class_id, item.class_name, now, item.bbox_xyxy)
+                    self._next_id += 1
+                self._identities[key] = state
+            state.last_seen = now
+            state.last_step = self._step
+            state.box = item.bbox_xyxy
+            if strong:
+                state.observe_label(item)
+                if color is not None:
+                    state.color = color if state.color is None else 0.75 * state.color + 0.25 * color
 
-        for row in tracked_rows:
-            x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
-            if x2 <= x1 or y2 <= y1:
-                continue
-            track_id = int(row[4])
-            score = float(row[5]) if len(row) > 5 else 0.5
-            cls_id = int(row[6]) if len(row) > 6 else 0
-            det_idx = int(row[7]) if len(row) > 7 else -1
-
-            if 0 <= det_idx < len(det_items):
-                cls_name = det_items[det_idx].class_name
-            else:
-                cls_name = cls_id_to_name.get(cls_id, f"class_{cls_id}")
-
-            bbox = (x1, y1, x2, y2)
-            footpoint = ((x1 + x2) * 0.5, y2)
-
-            associated = [cls_name]
-            if cls_name == "person":
-                for other in det_items:
-                    if other.class_name != "person" and _is_near_or_inside(
-                        bbox, other.bbox_xyxy, iou_threshold=self.object_association_iou
-                    ):
-                        if other.class_name not in associated:
-                            associated.append(other.class_name)
-
-            tracks.append(
-                TrackedObject(
-                    track_id=track_id,
-                    class_id=cls_id,
-                    class_name=cls_name,
-                    confidence=max(0.0, min(1.0, score)),
-                    bbox_xyxy=bbox,
-                    footpoint=footpoint,
-                    associated_classes=associated,
-                )
-            )
-            xyxy_list.append([x1, y1, x2, y2])
-            conf_list.append(max(0.0, min(1.0, score)))
-            cls_list.append(cls_id)
-            tid_list.append(track_id)
+            x1, y1, x2, y2 = item.bbox_xyxy
+            tracks.append(TrackedObject(
+                track_id=state.track_id,
+                class_id=state.class_id,
+                class_name=state.class_name,
+                confidence=item.confidence,
+                bbox_xyxy=item.bbox_xyxy,
+                footpoint=((x1 + x2) * 0.5, y2),
+                associated_classes=[state.class_name],
+                is_strong=strong,
+            ))
 
         if not tracks:
             return TrackedFrameResult(tracks=[], sv_detections=sv.Detections.empty())
 
+        self._associate_items(tracks)
         sv_dets = sv.Detections(
-            xyxy=np.asarray(xyxy_list, dtype=np.float32),
-            confidence=np.asarray(conf_list, dtype=np.float32),
-            class_id=np.asarray(cls_list, dtype=np.int32),
-            tracker_id=np.asarray(tid_list, dtype=np.int32),
+            xyxy=np.asarray([t.bbox_xyxy for t in tracks], dtype=np.float32),
+            confidence=np.asarray([t.confidence for t in tracks], dtype=np.float32),
+            class_id=np.asarray([t.class_id for t in tracks], dtype=np.int32),
+            tracker_id=np.asarray([t.track_id for t in tracks], dtype=np.int32),
         )
         return TrackedFrameResult(tracks=tracks, sv_detections=sv_dets)
+
+    def _associate_items(self, tracks: List[TrackedObject]) -> None:
+        """Add contextual tags only after repeated agreement with one nearby person."""
+        people = [t for t in tracks if t.class_name == "person"]
+        by_id = {state.track_id: state for state in self._identities.values()}
+        for item in tracks:
+            if item.class_name not in {"backpack", "handbag", "suitcase", "bottle", "laptop", "cell phone"}:
+                continue
+            if item.confidence < self.track_activation_threshold:
+                continue
+            state = by_id[item.track_id]
+            nearby = [
+                p for p in people
+                if _is_near_or_inside(p.bbox_xyxy, item.bbox_xyxy, self.object_association_iou)
+            ]
+            person = max(nearby, key=lambda p: _bbox_iou(p.bbox_xyxy, item.bbox_xyxy), default=None)
+            if person is None or person.track_id != state.nearby_person:
+                state.nearby_person = person.track_id if person else None
+                state.nearby_hits = 0
+            if person is not None:
+                state.nearby_hits += 1
+                if state.nearby_hits >= 2 and item.class_name not in person.associated_classes:
+                    person.associated_classes.append(item.class_name)

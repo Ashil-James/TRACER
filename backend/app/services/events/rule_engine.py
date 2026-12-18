@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -14,6 +14,7 @@ from app.services.video.clip_buffer import BufferedFrame, RollingFrameBuffer
 class ActiveEvent:
     event_key: str
     local_track_id: int
+    primary_class: str
     event_type: str
     zone_name: str
     start_timestamp_sec: float
@@ -54,11 +55,7 @@ class ActiveEvent:
 
     @property
     def sorted_objects(self) -> List[str]:
-        objs = sorted(self.detected_objects)
-        if "person" in objs:
-            objs.remove("person")
-            objs.insert(0, "person")
-        return objs
+        return [self.primary_class, *sorted(self.detected_objects - {self.primary_class})]
 
 
 @dataclass
@@ -81,6 +78,7 @@ class ZoneOccupancyState:
 @dataclass
 class TrackRuntimeState:
     track_id: int
+    primary_class: str
     first_seen_sec: float
     last_seen_sec: float
     detection_count: int
@@ -93,6 +91,7 @@ class TrackRuntimeState:
     cooldowns: Dict[Tuple[str, str], float] = field(default_factory=dict)
     zone_occupancy: Dict[str, ZoneOccupancyState] = field(default_factory=dict)
     candidate_frames: List[BufferedFrame] = field(default_factory=list)
+    samples: list[tuple[float, int, int, int, int]] = field(default_factory=list)
 
     @property
     def primary_zone_name(self) -> str:
@@ -122,6 +121,7 @@ class EventRuleEngine:
         clip_max_duration_sec: float = 30.0,
         fps: float = 30.0,
         track_expire_sec: float = 3.5,
+        on_track_finalized: Optional[Callable[[TrackRuntimeState], None]] = None,
     ) -> None:
         self.session_id = session_id
         self.zones = zones
@@ -133,6 +133,7 @@ class EventRuleEngine:
         self.general_activity_min_duration_sec = float(general_activity_min_duration_sec)
         self.clip_post_event_sec = max(0.0, float(clip_post_event_sec))
         self.track_expire_sec = max(self.missed_detection_grace_sec, float(track_expire_sec))
+        self.on_track_finalized = on_track_finalized
 
         safe_fps = rolling_buffer.fps
         self.max_clip_frames = max(10, int(round(safe_fps * max(1.0, float(clip_max_duration_sec)))))
@@ -182,6 +183,8 @@ class EventRuleEngine:
         seen_ids: Set[int] = set()
 
         for obj in tracks:
+            if obj.track_id in seen_ids:
+                continue
             seen_ids.add(obj.track_id)
             state = self._tracks.get(obj.track_id)
             if state is None:
@@ -190,9 +193,10 @@ class EventRuleEngine:
                     pre_frames.append(buffered_frame)
                 state = TrackRuntimeState(
                     track_id=obj.track_id,
+                    primary_class=obj.class_name,
                     first_seen_sec=timestamp_sec,
                     last_seen_sec=timestamp_sec,
-                    detection_count=1,
+                    detection_count=int(obj.is_strong),
                     best_frame_bgr=frame_bgr.copy(),
                     best_confidence=obj.confidence,
                     confidences=[obj.confidence],
@@ -202,16 +206,27 @@ class EventRuleEngine:
                 self._tracks[obj.track_id] = state
             else:
                 state.last_seen_sec = timestamp_sec
-                state.detection_count += 1
+                state.detection_count += int(obj.is_strong)
                 state.confidences.append(obj.confidence)
-                state.detected_objects.update(obj.associated_classes)
+                if state.primary_class == "person":
+                    state.detected_objects.update(obj.associated_classes)
+                elif not state.has_specific_event:
+                    # Keep exactly one subject label, fixed once evidence is emitted.
+                    state.primary_class = obj.class_name
+                    state.detected_objects = {obj.class_name}
                 if obj.confidence >= state.best_confidence:
                     state.best_confidence = obj.confidence
                     state.best_frame_bgr = frame_bgr.copy()
 
+            if self.on_track_finalized is not None:
+                left, top, right, bottom = map(round, obj.bbox_xyxy)
+                state.samples.append((round(timestamp_sec, 3), left, top, right, bottom))
+
+            # Only strong observations confirm a subject. Keep weaker matches for
+            # continuity, but do not create a new line event from an uncertain box.
             # 1. Line crossing rules -> entry / exit
             for zone_name, event_type in line_crossings.get(obj.track_id, ()):
-                if self._in_cooldown(state, event_type, zone_name, timestamp_sec):
+                if not obj.is_strong or self._in_cooldown(state, event_type, zone_name, timestamp_sec):
                     continue
                 self._start_line_event(
                     state=state,
@@ -221,7 +236,7 @@ class EventRuleEngine:
                     buffered_frame=buffered_frame,
                     timestamp_sec=timestamp_sec,
                     confidence=obj.confidence,
-                    objects=obj.associated_classes,
+                    objects=obj.associated_classes if state.primary_class == "person" else [state.primary_class],
                 )
 
             # 2. Polygon rules -> restricted_access / loitering
@@ -229,12 +244,12 @@ class EventRuleEngine:
                 is_inside = obj.track_id in polygon_members.get(poly.name, set())
                 if is_inside:
                     state.zone_hits[poly.name] = state.zone_hits.get(poly.name, 0) + 1
+                if state.primary_class != "person":
+                    continue
                 self._update_polygon_state(
                     state=state,
                     poly=poly,
                     is_inside=is_inside,
-                    track_detected_now=True,
-                    primary_class=obj.class_name,
                     associated_objects=obj.associated_classes,
                     confidence=obj.confidence,
                     frame_bgr=frame_bgr,
@@ -255,8 +270,6 @@ class EventRuleEngine:
                         state=state,
                         poly=poly,
                         is_inside=False,
-                        track_detected_now=False,
-                        primary_class="person",
                         associated_objects=[],
                         confidence=0.0,
                         frame_bgr=None,
@@ -269,8 +282,7 @@ class EventRuleEngine:
 
         for tid in expired_ids:
             state = self._tracks.pop(tid)
-            self._close_track_open_events(state, timestamp_sec=state.last_seen_sec, now_sec=timestamp_sec)
-            self._maybe_emit_general_activity(state, immediate_finalize=True)
+            self._retire_track(state, now_sec=timestamp_sec)
 
     def _start_line_event(
         self,
@@ -292,6 +304,7 @@ class EventRuleEngine:
         evt = ActiveEvent(
             event_key=key,
             local_track_id=state.track_id,
+            primary_class=state.primary_class,
             event_type=event_type,
             zone_name=zone_name,
             start_timestamp_sec=timestamp_sec,
@@ -315,8 +328,6 @@ class EventRuleEngine:
         state: TrackRuntimeState,
         poly: PolygonZoneRuntime,
         is_inside: bool,
-        track_detected_now: bool,
-        primary_class: str,
         associated_objects: List[str],
         confidence: float,
         frame_bgr: Optional[np.ndarray],
@@ -347,12 +358,13 @@ class EventRuleEngine:
                 occ.confidences = [confidence]
                 occ.detected_objects = set(associated_objects)
 
-                if poly.is_restricted and primary_class == "person":
+                if poly.is_restricted:
                     if not self._in_cooldown(state, "restricted_access", poly.name, timestamp_sec):
                         key = self._next_event_key(state.track_id, "restricted_access", poly.name)
                         evt = ActiveEvent(
                             event_key=key,
                             local_track_id=state.track_id,
+                            primary_class=state.primary_class,
                             event_type="restricted_access",
                             zone_name=poly.name,
                             start_timestamp_sec=timestamp_sec,
@@ -402,6 +414,7 @@ class EventRuleEngine:
                         evt = ActiveEvent(
                             event_key=key,
                             local_track_id=state.track_id,
+                            primary_class=state.primary_class,
                             event_type="loitering",
                             zone_name=poly.name,
                             start_timestamp_sec=occ.entered_at_sec,
@@ -427,41 +440,9 @@ class EventRuleEngine:
                 occ.missed_since_sec = timestamp_sec
 
             absent_sec = timestamp_sec - occ.missed_since_sec
-            # Allow brief missed detections or boundary jitter within grace period
+            # Misses preserve the timer, but only an actual observation can
+            # establish that the subject stayed past the loitering threshold.
             if absent_sec <= self.missed_detection_grace_sec:
-                # If already promoted to loitering/restricted, keep end_timestamp updated only on real sightings;
-                # if waiting for loitering threshold and track simply had brief occlusion, keep timer alive.
-                if not track_detected_now and not poly.is_restricted and occ.active_event_key is None:
-                    threshold = (
-                        poly.loitering_threshold_sec
-                        if poly.loitering_threshold_sec is not None
-                        else self.loitering_duration_sec
-                    )
-                    if (timestamp_sec - occ.entered_at_sec) >= threshold and occ.best_frame_bgr is not None:
-                        if not self._in_cooldown(state, "loitering", poly.name, occ.entered_at_sec):
-                            key = self._next_event_key(state.track_id, "loitering", poly.name)
-                            combined_frames = (occ.entry_pre_frames + occ.dwell_frames)[-self.max_clip_frames :]
-                            evt = ActiveEvent(
-                                event_key=key,
-                                local_track_id=state.track_id,
-                                event_type="loitering",
-                                zone_name=poly.name,
-                                start_timestamp_sec=occ.entered_at_sec,
-                                end_timestamp_sec=occ.last_inside_sec,
-                                best_frame_bgr=occ.best_frame_bgr.copy(),
-                                best_confidence=occ.best_confidence,
-                                confidences=list(occ.confidences),
-                                detected_objects=set(occ.detected_objects),
-                                clip_frames=combined_frames,
-                                post_roll_until_sec=None,
-                                max_clip_frames=self.max_clip_frames,
-                            )
-                            self._active_events[key] = evt
-                            occ.active_event_key = key
-                            occ.dwell_frames.clear()
-                            state.has_specific_event = True
-                            state.candidate_frames.clear()
-                            state.cooldowns[("loitering", poly.name)] = timestamp_sec
                 return
 
             # Grace period exceeded -> close zone occupancy and transition open event to post-roll
@@ -481,28 +462,29 @@ class EventRuleEngine:
             state.cooldowns[(evt.event_type, evt.zone_name)] = now_sec
         occ.active_event_key = None
 
-    def _close_track_open_events(
-        self, state: TrackRuntimeState, *, timestamp_sec: float, now_sec: float
-    ) -> None:
+    def _retire_track(self, state: TrackRuntimeState, *, now_sec: float) -> None:
+        # A first-frame ByteTrack ID can be a one-frame false positive, even in a
+        # restricted zone. Discard provisional events on expiry and at EOF.
+        if state.detection_count < 2:
+            for key, evt in list(self._active_events.items()):
+                if evt.local_track_id == state.track_id:
+                    del self._active_events[key]
+            return
+
         for occ in state.zone_occupancy.values():
             if occ.is_active:
                 self._close_zone_occupancy(state, occ, now_sec=now_sec)
 
-    def _maybe_emit_general_activity(
-        self, state: TrackRuntimeState, *, immediate_finalize: bool = False
-    ) -> None:
-        if state.has_specific_event:
-            state.candidate_frames.clear()
-            return
         duration = state.last_seen_sec - state.first_seen_sec
         if (
-            state.detection_count < self.general_activity_min_detections
+            not state.has_specific_event
+            and state.detection_count < self.general_activity_min_detections
             and duration < self.general_activity_min_duration_sec
         ):
-            state.candidate_frames.clear()
             return
-        if state.detection_count < 2 and duration < self.general_activity_min_duration_sec:
-            state.candidate_frames.clear()
+        if self.on_track_finalized is not None:
+            self.on_track_finalized(state)
+        if state.has_specific_event:
             return
 
         zone_name = state.primary_zone_name or "general"
@@ -510,6 +492,7 @@ class EventRuleEngine:
         evt = ActiveEvent(
             event_key=key,
             local_track_id=state.track_id,
+            primary_class=state.primary_class,
             event_type="general_activity",
             zone_name=zone_name,
             start_timestamp_sec=state.first_seen_sec,
@@ -517,9 +500,9 @@ class EventRuleEngine:
             best_frame_bgr=state.best_frame_bgr.copy(),
             best_confidence=state.best_confidence,
             confidences=list(state.confidences),
-            detected_objects=set(state.detected_objects) or {"person"},
+            detected_objects=set(state.detected_objects),
             clip_frames=list(state.candidate_frames)[-self.max_clip_frames :],
-            post_roll_until_sec=0.0 if immediate_finalize else state.last_seen_sec,
+            post_roll_until_sec=state.last_seen_sec,
             max_clip_frames=self.max_clip_frames,
         )
         self._active_events[key] = evt
@@ -531,14 +514,14 @@ class EventRuleEngine:
             key
             for key, evt in self._active_events.items()
             if evt.post_roll_until_sec is not None and current_timestamp_sec >= evt.post_roll_until_sec
+            and (evt.local_track_id not in self._tracks or self._tracks[evt.local_track_id].detection_count >= 2)
         ]
         return [self._active_events.pop(key) for key in ready_keys]
 
     def finalize_all(self, end_timestamp_sec: float) -> List[ActiveEvent]:
         """Flush all remaining open events and eligible general_activity tracks at EOF."""
         for state in list(self._tracks.values()):
-            self._close_track_open_events(state, timestamp_sec=state.last_seen_sec, now_sec=end_timestamp_sec)
-            self._maybe_emit_general_activity(state, immediate_finalize=True)
+            self._retire_track(state, now_sec=end_timestamp_sec)
         self._tracks.clear()
 
         remaining = list(self._active_events.values())

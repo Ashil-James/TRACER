@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import math
 from pathlib import Path
 import threading
 from typing import Dict, List, Optional, Set, Tuple
@@ -27,6 +28,53 @@ class FrameDetections:
     class_names: List[str]
     items: List[DetectionItem]
 
+    @classmethod
+    def from_items(cls, items: List[DetectionItem]) -> FrameDetections:
+        return cls(
+            xyxy=np.asarray([d.bbox_xyxy for d in items], dtype=np.float32).reshape(-1, 4),
+            confidence=np.asarray([d.confidence for d in items], dtype=np.float32),
+            class_id=np.asarray([d.class_id for d in items], dtype=np.int32),
+            class_names=[d.class_name for d in items],
+            items=items,
+        )
+
+
+def tracking_group(label: str) -> str:
+    """Allow common label fluctuations within a track, never across unrelated classes."""
+    if label in {"car", "truck", "bus"}:
+        return "road_vehicle"
+    if label in {"handbag", "backpack", "suitcase"}:
+        return "luggage"
+    return label
+
+
+def _duplicate(a: DetectionItem, b: DetectionItem) -> bool:
+    """Catch conflicting labels and partial boxes left behind by class-wise YOLO NMS."""
+    if tracking_group(a.class_name) != tracking_group(b.class_name):
+        return False
+    x1, y1, x2, y2 = a.bbox_xyxy
+    u1, v1, u2, v2 = b.bbox_xyxy
+    w, h = x2 - x1, y2 - y1
+    dw, dh = u2 - u1, v2 - v1
+    inter = max(0, min(x2, u2) - max(x1, u1)) * max(0, min(y2, v2) - max(y1, v1))
+    if inter >= 0.85 * (w * h + dw * dh - inter):
+        return True
+    if inter < 0.90 * min(w * h, dw * dh):
+        return False
+    # A head/torso box and a full body share a top edge and both sides.
+    # Containment alone would also suppress a smaller person in a crowd.
+    if a.class_name == "person":
+        return (
+            abs(y1 - v1) <= 0.08 * min(h, dh)
+            and max(abs(x1 - u1), abs(x2 - u2)) <= 0.15 * max(w, dw)
+        )
+    if tracking_group(a.class_name) == "road_vehicle":
+        return (
+            min(abs(x1 - u1), abs(x2 - u2)) <= 0.08 * min(w, dw)
+            and max(abs(y1 - v1), abs(y2 - v2)) <= 0.15 * max(h, dh)
+        )
+    return False
+
 
 class YoloDetector:
     """Thread-safe lazy wrapper around Ultralytics YOLO inference."""
@@ -37,7 +85,7 @@ class YoloDetector:
         model_path: str | Path = "yolo11n.pt",
         device: str = "auto",
         confidence_threshold: float = 0.35,
-        iou_threshold: float = 0.45,
+        iou_threshold: float = 0.60,
         image_size: int = 640,
         allowed_classes: Optional[Set[str]] = None,
     ) -> None:
@@ -94,35 +142,20 @@ class YoloDetector:
         names_map: Dict[int, str] = getattr(result, "names", {}) or {}
         boxes = getattr(result, "boxes", None)
         if boxes is None:
-            return FrameDetections(
-                xyxy=np.empty((0, 4), dtype=np.float32),
-                confidence=np.empty((0,), dtype=np.float32),
-                class_id=np.empty((0,), dtype=np.int32),
-                class_names=[],
-                items=[],
-            )
+            return FrameDetections.from_items([])
 
         raw_xyxy = _to_numpy(boxes.xyxy)
         if len(raw_xyxy) == 0:
-            return FrameDetections(
-                xyxy=np.empty((0, 4), dtype=np.float32),
-                confidence=np.empty((0,), dtype=np.float32),
-                class_id=np.empty((0,), dtype=np.int32),
-                class_names=[],
-                items=[],
-            )
+            return FrameDetections.from_items([])
         raw_conf = _to_numpy(boxes.conf)
         raw_cls = _to_numpy(boxes.cls)
+        shape = getattr(result, "orig_shape", None)
 
-        kept_xyxy: List[List[float]] = []
-        kept_conf: List[float] = []
-        kept_cls: List[int] = []
-        kept_names: List[str] = []
         items: List[DetectionItem] = []
 
-        for idx in range(len(raw_xyxy)):
+        for idx in np.argsort(-raw_conf, kind="stable"):
             conf = float(raw_conf[idx])
-            if conf < self.confidence_threshold:
+            if not self.confidence_threshold <= conf <= 1.0 or not math.isfinite(raw_cls[idx]):
                 continue
             cls_id = int(raw_cls[idx])
             cls_name = str(names_map.get(cls_id, f"class_{cls_id}")).strip().lower()
@@ -130,59 +163,35 @@ class YoloDetector:
                 continue
 
             x1, y1, x2, y2 = [float(v) for v in raw_xyxy[idx][:4]]
+            if not all(map(math.isfinite, (x1, y1, x2, y2))):
+                continue
+            if shape is not None:
+                h, w = shape[:2]
+                x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
             if x2 <= x1 or y2 <= y1:
                 continue
 
-            kept_xyxy.append([x1, y1, x2, y2])
-            kept_conf.append(conf)
-            kept_cls.append(cls_id)
-            kept_names.append(cls_name)
-            items.append(
-                DetectionItem(
-                    class_id=cls_id,
-                    class_name=cls_name,
-                    confidence=conf,
-                    bbox_xyxy=(x1, y1, x2, y2),
-                )
-            )
+            item = DetectionItem(cls_id, cls_name, conf, (x1, y1, x2, y2))
+            if not any(_duplicate(item, other) for other in items):
+                items.append(item)
 
-        if not items:
-            return FrameDetections(
-                xyxy=np.empty((0, 4), dtype=np.float32),
-                confidence=np.empty((0,), dtype=np.float32),
-                class_id=np.empty((0,), dtype=np.int32),
-                class_names=[],
-                items=[],
-            )
-
-        return FrameDetections(
-            xyxy=np.asarray(kept_xyxy, dtype=np.float32),
-            confidence=np.asarray(kept_conf, dtype=np.float32),
-            class_id=np.asarray(kept_cls, dtype=np.int32),
-            class_names=kept_names,
-            items=items,
-        )
+        return FrameDetections.from_items(items)
 
     def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
         """Run YOLO inference on a single BGR frame and return filtered detections."""
         self.load()
         assert self._model is not None
-        results = self._model.predict(
-            source=frame_bgr,
-            conf=self.confidence_threshold,
-            iou=self.iou_threshold,
-            imgsz=self.image_size,
-            device=self._resolved_device,
-            verbose=False,
-        )
-        if not results:
-            return FrameDetections(
-                xyxy=np.empty((0, 4), dtype=np.float32),
-                confidence=np.empty((0,), dtype=np.float32),
-                class_id=np.empty((0,), dtype=np.int32),
-                class_names=[],
-                items=[],
+        with self._lock:
+            results = self._model.predict(
+                source=frame_bgr,
+                conf=self.confidence_threshold,
+                iou=self.iou_threshold,
+                imgsz=self.image_size,
+                device=self._resolved_device,
+                verbose=False,
             )
+        if not results:
+            return FrameDetections.from_items([])
         return self.parse_ultralytics_result(results[0])
 
 

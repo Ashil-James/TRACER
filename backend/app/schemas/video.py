@@ -44,6 +44,7 @@ class VideoStatusResponse(BaseModel):
     frames_selected: int = 0
     frames_skipped: int = 0
     events_detected: int = 0
+    track_counts: Optional[dict[str, int]] = None
     error_message: Optional[str] = None
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
@@ -73,6 +74,7 @@ class VideoDetailResponse(BaseModel):
     frames_selected: int = 0
     frames_skipped: int = 0
     events_detected: int = 0
+    track_counts: Optional[dict[str, int]] = None
     error_message: Optional[str] = None
     recorded_at: Optional[datetime] = None
     uploaded_at: datetime
@@ -82,3 +84,11 @@ class VideoDetailResponse(BaseModel):
     cloudinary_url: Optional[str] = None
     cloudinary_public_id: Optional[str] = None
     cloudinary_folder: Optional[str] = None
+
+
+class ObjectTrackResponse(BaseModel):
+    local_track_id: int
+    class_name: str
+    first_seen_sec: float
+    last_seen_sec: float
+    samples: list[tuple[float, int, int, int, int]]

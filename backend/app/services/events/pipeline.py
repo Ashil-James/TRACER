@@ -15,6 +15,7 @@ from app.database.repositories import (
     events_repo,
     jobs_repo,
     sessions_repo,
+    tracks_repo,
     videos_repo,
 )
 from app.services.detection.yolo_detector import YoloDetector
@@ -69,10 +70,14 @@ class VideoProcessingPipeline:
     ) -> None:
         self.settings = settings or get_settings()
         self.cloudinary = cloudinary_service or get_cloudinary_service(self.settings)
+        self.activation_threshold = max(
+            self.settings.yolo_confidence_threshold, self.settings.track_activation_threshold
+        )
+        self.low_threshold = min(self.settings.track_low_threshold, self.activation_threshold)
         self.detector = detector or YoloDetector(
             model_path=self.settings.resolved_yolo_model_path,
             device=self.settings.yolo_device,
-            confidence_threshold=self.settings.yolo_confidence_threshold,
+            confidence_threshold=self.low_threshold,
             iou_threshold=self.settings.yolo_iou_threshold,
             image_size=self.settings.yolo_image_size,
             allowed_classes=self.settings.allowed_classes_set,
@@ -259,22 +264,17 @@ class VideoProcessingPipeline:
                 else 0
             )
 
-            effective_track_hz = max(sample_fps, heartbeat_fps)
+            effective_track_hz = fps / motion_stride
+            # Allow a stationary subject to survive until the next scheduled sample.
+            lost_sec = max(self.settings.track_lost_buffer_sec, heartbeat_stride / fps)
             track_buffer_steps = max(
-                5,
-                int(
-                    round(
-                        effective_track_hz
-                        * max(
-                            self.settings.track_lost_buffer_sec,
-                            self.settings.missed_detection_grace_sec,
-                        )
-                    )
-                ),
+                5, int(round(effective_track_hz * lost_sec)),
             )
 
             tracker = ByteTrackSessionTracker(
-                track_activation_threshold=self.settings.track_activation_threshold,
+                track_activation_threshold=self.activation_threshold,
+                track_low_threshold=self.low_threshold,
+                track_lost_buffer_sec=lost_sec,
                 track_buffer_steps=track_buffer_steps,
                 match_threshold=self.settings.track_min_matching_threshold,
                 object_association_iou=self.settings.object_association_iou_threshold,
@@ -300,6 +300,9 @@ class VideoProcessingPipeline:
 
             rule_engine = EventRuleEngine(
                 session_id=session_id,
+                on_track_finalized=lambda track: tracks_repo.insert_track(
+                    session_id, track.track_id, track.primary_class, track.samples
+                ),
                 zones=zones_runtime,
                 rolling_buffer=rolling_buffer,
                 loitering_duration_sec=self.settings.loitering_duration_sec,
@@ -312,7 +315,7 @@ class VideoProcessingPipeline:
                 fps=fps,
                 track_expire_sec=max(
                     self.settings.missed_detection_grace_sec + 1.0,
-                    self.settings.track_lost_buffer_sec,
+                    lost_sec,
                 ),
             )
 
@@ -356,10 +359,13 @@ class VideoProcessingPipeline:
                     last_inference_frame_idx = frame_idx
                     frames_selected += 1
                     detections = self.detector.detect(frame_bgr)
-                    tracked = tracker.update(detections, frame_bgr=frame_bgr)
-                    tracks_by_id = {t.track_id: t.footpoint for t in tracked.tracks}
+                    tracked = tracker.update(detections, frame_bgr=frame_bgr, timestamp_sec=timestamp_sec)
+                    # Keep weak matches in the tracker, but don't consume a line
+                    # crossing or start a zone event until the next strong box.
+                    reliable = [i for i, t in enumerate(tracked.tracks) if t.is_strong]
+                    tracks_by_id = {t.track_id: t.footpoint for t in tracked.tracks if t.is_strong}
                     line_crossings, polygon_members = zones_runtime.evaluate(
-                        tracked.sv_detections,
+                        tracked.sv_detections[reliable] if tracked.tracks else tracked.sv_detections,
                         tracks_by_id=tracks_by_id,
                         timestamp_sec=timestamp_sec,
                     )

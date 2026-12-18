@@ -17,6 +17,7 @@ class EventResponse(BaseModel):
     duration_sec: Optional[float] = None
     local_track_id: int
     global_track_id: str
+    primary_class: Optional[str] = None
     event_type: str
     zone_name: str
     start_timestamp: datetime

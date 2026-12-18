@@ -5,14 +5,38 @@ from typing import Any, Dict, List, Optional
 from app.database.connection import db_transaction, get_connection
 
 
+def queue_reprocessing(video_id: str) -> Optional[Dict[str, Any]]:
+    """Serialize retries for one upload and keep earlier sessions for audit."""
+    with db_transaction() as conn:
+        video = conn.execute(
+            "SELECT video_id FROM videos WHERE video_id = %s::uuid FOR UPDATE", (video_id,)
+        ).fetchone()
+        if not video:
+            return None
+        return conn.execute(
+            """
+            INSERT INTO processing_jobs (video_id, camera_id, frames_total, status)
+            SELECT v.video_id, v.camera_id, v.frame_count, 'queued'
+            FROM videos v
+            WHERE v.video_id = %s::uuid AND NOT EXISTS (
+                SELECT 1 FROM processing_jobs j WHERE j.video_id = v.video_id
+                AND j.status IN ('queued', 'processing')
+            )
+            RETURNING job_id::text, video_id::text, status, progress, frames_total
+            """,
+            (video_id,),
+        ).fetchone()
+
+
 def get_latest_job_by_video_id(video_id: str) -> Optional[Dict[str, Any]]:
     sql = """
         SELECT
             job_id::text, video_id::text, camera_id, session_id::text,
             status, progress, frames_total, frames_read, frames_selected,
-            frames_skipped, events_detected, error_message,
+            frames_skipped, events_detected, error_message, tc.track_counts,
             created_at, started_at, completed_at, updated_at
         FROM processing_jobs
+        LEFT JOIN session_track_counts tc USING (session_id)
         WHERE video_id = %s::uuid
         ORDER BY created_at DESC
         LIMIT 1

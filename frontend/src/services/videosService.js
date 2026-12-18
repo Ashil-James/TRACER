@@ -64,6 +64,18 @@ export async function getVideoById(videoId) {
   return { data: normalizeVideoRecord(response.data), source: 'api' }
 }
 
+export async function getVideoTracks(videoId, signal) {
+  if (isMockMode()) return []
+  syncApiClientConfig()
+  const { data } = await apiClient.get(ENDPOINTS.videoTracks(videoId), { signal })
+  return data
+}
+
+export async function reprocessVideo(videoId) {
+  syncApiClientConfig()
+  return apiClient.post(ENDPOINTS.reprocessVideo(videoId))
+}
+
 export async function getVideoStatus(videoId) {
   if (isMockMode()) {
     return { data: null, source: 'mock' }

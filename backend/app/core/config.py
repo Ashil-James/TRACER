@@ -87,15 +87,15 @@ class Settings(BaseSettings):
     motion_morph_kernel_size: int = 3
 
     # Inference sampling & stationary track preservation
-    inference_sample_fps: float = 5.0
-    stationary_heartbeat_fps: float = 1.0
-    idle_anchor_check_sec: float = 5.0
+    inference_sample_fps: float = 8.0
+    stationary_heartbeat_fps: float = 2.0
+    idle_anchor_check_sec: float = 2.0
 
     # YOLO Object Detection
     yolo_model_path: str = "yolo11n.pt"
     yolo_device: str = "auto"
-    yolo_confidence_threshold: float = 0.35
-    yolo_iou_threshold: float = 0.45
+    yolo_confidence_threshold: float = Field(default=0.35, gt=0, le=1)
+    yolo_iou_threshold: float = 0.60
     yolo_image_size: int = 640
     yolo_allowed_classes: str = (
         "person,bicycle,car,motorcycle,bus,truck,"
@@ -103,8 +103,9 @@ class Settings(BaseSettings):
     )
 
     # ByteTrack Tracking
-    track_activation_threshold: float = 0.35
-    track_lost_buffer_sec: float = 3.0
+    track_activation_threshold: float = Field(default=0.35, gt=0, le=1)
+    track_low_threshold: float = Field(default=0.10, ge=0, lt=1)
+    track_lost_buffer_sec: float = Field(default=3.0, gt=0)
     track_min_matching_threshold: float = 0.8
 
     # Zone scaling fallback

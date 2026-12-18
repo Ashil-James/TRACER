@@ -206,6 +206,7 @@ export function TracerProvider({ children }) {
             frames_selected: patch.frames_selected,
             frames_skipped: patch.frames_skipped,
             events_detected: patch.events_detected,
+            track_counts: patch.track_counts,
             error_message: patch.error_message,
           }
         })

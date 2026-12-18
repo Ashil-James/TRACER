@@ -26,6 +26,8 @@ export const ENDPOINTS = {
   videoById: (videoId) => `/videos/${encodeURIComponent(videoId)}`,
   videoUpload: '/videos/upload',
   videoStatus: (videoId) => `/videos/${encodeURIComponent(videoId)}/status`,
+  videoTracks: (videoId) => `/videos/${encodeURIComponent(videoId)}/tracks`,
+  reprocessVideo: (videoId) => `/videos/${encodeURIComponent(videoId)}/reprocess`,
 
   // Events & Evidence
   events: '/events',

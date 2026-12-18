@@ -15,6 +15,7 @@ services:
       - ./db/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql
       - ./db/migrations/001_pipeline_a.sql:/docker-entrypoint-initdb.d/03_pipeline_a.sql
       - ./db/migrations/002_cloudinary_media.sql:/docker-entrypoint-initdb.d/04_cloudinary_media.sql
+      - ./db/migrations/003_object_tracks.sql:/docker-entrypoint-initdb.d/05_object_tracks.sql
 
 volumes:
   tracer_pgdata:

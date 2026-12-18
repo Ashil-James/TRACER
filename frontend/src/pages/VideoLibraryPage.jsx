@@ -32,6 +32,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { EvidenceThumbnail } from '@/components/shared/EvidenceThumbnail'
+import { trackSummary } from '@/lib/tracks'
 import { VideoStatusBadge } from '@/components/shared/StatusBadge'
 import { EmptyState } from '@/components/shared/EmptyState'
 import { useTracer } from '@/context/TracerContext'
@@ -258,6 +259,10 @@ export function VideoLibraryPage() {
                     <span>{vid.camera_name}</span>
                   </p>
 
+                  {vid.track_counts && (
+                    <p className="my-2 text-xs font-medium text-lavender-700">{trackSummary(vid.track_counts)}</p>
+                  )}
+
                   {vid.status === 'Processing' && (
                     <div className="mt-2.5 space-y-1">
                       <Progress value={vid.progress || 0} className="h-1.5" />
@@ -353,6 +358,9 @@ export function VideoLibraryPage() {
                       </td>
                       <td className="px-4 py-3">
                         <VideoStatusBadge status={vid.status} />
+                        {vid.track_counts && (
+                          <p className="mt-1 text-xs text-muted-foreground">{trackSummary(vid.track_counts)}</p>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
