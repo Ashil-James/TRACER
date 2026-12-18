@@ -11,7 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
-_DEFAULT_DATABASE_URL = "postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5433/tracer_db"
+_DEFAULT_DATABASE_URL = "postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5432/tracer_db"
 
 # Keep Ultralytics settings/cache inside the workspace so restricted/sandboxed
 # environments do not fail trying to access AppData\Roaming\Ultralytics.

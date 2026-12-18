@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: tracer_dev_password
       POSTGRES_DB: tracer_db
     ports:
-      - "5433:5432"
+      - "5432:5432"
     volumes:
       - tracer_pgdata:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
