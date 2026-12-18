@@ -25,6 +25,11 @@ def insert_event(
     clip_path: Optional[str] = None,
     video_offset_start_sec: Optional[float] = None,
     video_offset_end_sec: Optional[float] = None,
+    snapshot_cloudinary_url: Optional[str] = None,
+    snapshot_cloudinary_public_id: Optional[str] = None,
+    clip_cloudinary_url: Optional[str] = None,
+    clip_cloudinary_public_id: Optional[str] = None,
+    cloudinary_folder: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Persist a validated Pipeline A event row.
@@ -59,12 +64,18 @@ def insert_event(
             visual_embedding,
             caption_embedding,
             video_offset_start_sec,
-            video_offset_end_sec
+            video_offset_end_sec,
+            snapshot_cloudinary_url,
+            snapshot_cloudinary_public_id,
+            clip_cloudinary_url,
+            clip_cloudinary_public_id,
+            cloudinary_folder
         )
         VALUES (
             %s, %s::uuid, %s, %s, %s,
             %s, %s, %s::text[], %s, NULL,
-            %s, %s, NULL, NULL, %s, %s
+            %s, %s, NULL, NULL, %s, %s,
+            %s, %s, %s, %s, %s
         )
         RETURNING
             event_id,
@@ -82,7 +93,12 @@ def insert_event(
             snapshot_path,
             clip_path,
             video_offset_start_sec,
-            video_offset_end_sec
+            video_offset_end_sec,
+            snapshot_cloudinary_url,
+            snapshot_cloudinary_public_id,
+            clip_cloudinary_url,
+            clip_cloudinary_public_id,
+            cloudinary_folder
     """
     with db_transaction() as conn:
         row = conn.execute(
@@ -101,6 +117,11 @@ def insert_event(
                 clip_path,
                 video_offset_start_sec,
                 video_offset_end_sec,
+                snapshot_cloudinary_url,
+                snapshot_cloudinary_public_id,
+                clip_cloudinary_url,
+                clip_cloudinary_public_id,
+                cloudinary_folder,
             ),
         ).fetchone()
     assert row is not None
@@ -140,7 +161,12 @@ _EVENT_SELECT_JOIN = """
         e.confidence,
         e.vlm_caption,
         e.snapshot_path,
-        e.clip_path
+        e.clip_path,
+        e.snapshot_cloudinary_url,
+        e.snapshot_cloudinary_public_id,
+        e.clip_cloudinary_url,
+        e.clip_cloudinary_public_id,
+        e.cloudinary_folder
     FROM events e
     JOIN cameras c ON e.camera_id = c.camera_id
     JOIN tracking_sessions ts ON e.session_id = ts.session_id

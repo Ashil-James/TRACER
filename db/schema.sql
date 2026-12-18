@@ -46,9 +46,14 @@ CREATE TABLE events (
     confidence        REAL NOT NULL,
     vlm_caption       TEXT,
 
-    -- Externalized media paths (never store raw video bytes in Postgres)
-    snapshot_path     TEXT NOT NULL,
-    clip_path         TEXT,
+    -- Externalized media paths & Cloudinary references (never store raw video bytes in Postgres)
+    snapshot_path                 TEXT NOT NULL,
+    clip_path                     TEXT,
+    snapshot_cloudinary_url       TEXT,
+    snapshot_cloudinary_public_id TEXT,
+    clip_cloudinary_url           TEXT,
+    clip_cloudinary_public_id     TEXT,
+    cloudinary_folder             TEXT,
 
     -- Vector embeddings (nullable so you can phase them in)
     visual_embedding  VECTOR(512),

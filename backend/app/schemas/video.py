@@ -28,6 +28,9 @@ class VideoUploadResponse(BaseModel):
     thumbnail_url: Optional[str] = None
     video_url: Optional[str] = None
     clip_url: Optional[str] = None
+    cloudinary_url: Optional[str] = None
+    cloudinary_public_id: Optional[str] = None
+    cloudinary_folder: Optional[str] = None
 
 
 class VideoStatusResponse(BaseModel):
@@ -76,3 +79,6 @@ class VideoDetailResponse(BaseModel):
     thumbnail_url: Optional[str] = None
     video_url: Optional[str] = None
     clip_url: Optional[str] = None
+    cloudinary_url: Optional[str] = None
+    cloudinary_public_id: Optional[str] = None
+    cloudinary_folder: Optional[str] = None

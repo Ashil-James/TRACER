@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
 from typing import List
 from fastapi import APIRouter, HTTPException, Query, status
 
+from app.core.config import get_settings
 from app.database.repositories import cameras_repo
 from app.schemas.camera import CameraCreateRequest, CameraResponse
+from app.services.storage.cloudinary_storage import get_cloudinary_service, get_video_folder
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/cameras", tags=["Cameras"])
 
 
@@ -42,4 +46,11 @@ def create_camera(payload: CameraCreateRequest) -> CameraResponse:
         zones_config=payload.zones_config,
         is_active=payload.is_active,
     )
+    settings = get_settings()
+    cld = get_cloudinary_service(settings)
+    if cld.is_enabled:
+        try:
+            cld.ensure_folder(get_video_folder(payload.camera_id, settings))
+        except Exception as exc:
+            logger.warning("Could not pre-create Cloudinary folder for camera %s: %s", payload.camera_id, exc)
     return CameraResponse(**row)

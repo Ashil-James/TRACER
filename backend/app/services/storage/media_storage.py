@@ -87,9 +87,11 @@ def build_media_url(
     settings: Settings | None = None,
     require_exists: bool = True,
 ) -> Optional[str]:
-    """Build a safe API media URL if the file resolves inside storage."""
+    """Build a safe API media URL if the file resolves inside storage, or pass through HTTP(S) URLs."""
     if not raw_path:
         return None
+    if raw_path.startswith(("http://", "https://")):
+        return raw_path
     resolved = resolve_stored_path(raw_path, settings)
     if resolved is None:
         return None

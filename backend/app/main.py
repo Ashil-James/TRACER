@@ -11,6 +11,8 @@ from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.database.connection import close_pool, init_pool
 from app.database.migrations import apply_migrations
+from app.database.repositories import cameras_repo
+from app.services.storage.cloudinary_storage import get_cloudinary_service
 from app.services.storage.media_storage import ensure_storage_directories
 from app.workers.video_worker import VideoWorker
 
@@ -36,6 +38,15 @@ async def lifespan(app: FastAPI):
 
     if settings.run_migrations_on_startup:
         apply_migrations(settings)
+
+    cloudinary_service = get_cloudinary_service(settings)
+    if cloudinary_service.is_enabled:
+        try:
+            camera_ids = [row["camera_id"] for row in cameras_repo.list_cameras()]
+            cloudinary_service.ensure_default_folders(camera_ids=camera_ids or None)
+            logger.info("Cloudinary folders initialized (%s).", settings.cloudinary_root_folder)
+        except Exception as exc:
+            logger.warning("Cloudinary folder initialization failed on startup: %s", exc)
 
     worker = VideoWorker(settings=settings)
     app.state.video_worker = worker

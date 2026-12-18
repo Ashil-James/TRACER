@@ -6,6 +6,7 @@ import uuid
 
 import cv2
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 from app.core.config import get_settings
@@ -263,14 +264,20 @@ def test_end_to_end_upload_yolo_bytetrack_zones_media_and_postgres(
             cap.release()
             assert ok is True
 
-            # Verify media HTTP routes & HTTP Range playback
+            # Verify media HTTP routes or Cloudinary CDN URLs & HTTP Range playback
             assert evt["snapshot_url"]
-            snap_http = api_client.get(evt["snapshot_url"])
+            if evt["snapshot_url"].startswith(("http://", "https://")):
+                snap_http = httpx.get(evt["snapshot_url"], timeout=15.0)
+            else:
+                snap_http = api_client.get(evt["snapshot_url"])
             assert snap_http.status_code == 200
             assert snap_http.headers["content-type"].startswith("image/jpeg")
 
             assert evt["clip_url"]
-            clip_http = api_client.get(evt["clip_url"], headers={"Range": "bytes=0-1023"})
+            if evt["clip_url"].startswith(("http://", "https://")):
+                clip_http = httpx.get(evt["clip_url"], headers={"Range": "bytes=0-1023"}, timeout=15.0)
+            else:
+                clip_http = api_client.get(evt["clip_url"], headers={"Range": "bytes=0-1023"})
             assert clip_http.status_code == 206
             assert clip_http.headers["content-type"] == "video/mp4"
             assert clip_http.headers["content-range"].startswith("bytes 0-")

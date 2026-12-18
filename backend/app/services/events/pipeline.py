@@ -20,8 +20,14 @@ from app.database.repositories import (
 from app.services.detection.yolo_detector import YoloDetector
 from app.services.events.rule_engine import ActiveEvent, EventRuleEngine
 from app.services.events.zones import parse_camera_zones
+from app.services.storage.cloudinary_storage import (
+    CloudinaryStorageService,
+    CloudinaryUploadResult,
+    get_cloudinary_service,
+)
 from app.services.storage.media_storage import (
     ensure_storage_directories,
+    remove_file_quietly,
     resolve_stored_path,
     to_db_relative_path,
 )
@@ -59,8 +65,10 @@ class VideoProcessingPipeline:
         *,
         settings: Optional[Settings] = None,
         detector: Optional[YoloDetector] = None,
+        cloudinary_service: Optional[CloudinaryStorageService] = None,
     ) -> None:
         self.settings = settings or get_settings()
+        self.cloudinary = cloudinary_service or get_cloudinary_service(self.settings)
         self.detector = detector or YoloDetector(
             model_path=self.settings.resolved_yolo_model_path,
             device=self.settings.yolo_device,
@@ -95,6 +103,7 @@ class VideoProcessingPipeline:
 
         # 2. Write and verify event video clip
         clip_rel_path: Optional[str] = None
+        clip_out_path: Optional[Path] = None
         if evt.clip_frames:
             clip_res = write_event_clip(
                 evt.clip_frames,
@@ -102,7 +111,8 @@ class VideoProcessingPipeline:
                 out_path=clip_path,
                 codec_preference=self.settings.clip_codec_preference,
             )
-            clip_rel_path = to_db_relative_path(clip_res.path)
+            clip_out_path = clip_res.path
+            clip_rel_path = to_db_relative_path(clip_out_path)
             logger.debug(
                 "Saved event clip %s (%d frames, %.2fs, codec=%s)",
                 clip_rel_path,
@@ -111,24 +121,61 @@ class VideoProcessingPipeline:
                 clip_res.codec,
             )
 
+        # 3. Upload snapshot & clip to Cloudinary into apt event-type subfolders
+        snap_cld: Optional[CloudinaryUploadResult] = None
+        clip_cld: Optional[CloudinaryUploadResult] = None
         start_ts = base_timestamp + timedelta(seconds=float(evt.start_timestamp_sec))
         end_ts = base_timestamp + timedelta(seconds=float(max(evt.start_timestamp_sec, evt.end_timestamp_sec)))
 
-        inserted = events_repo.insert_event(
-            camera_id=camera_id,
-            session_id=session_id,
-            local_track_id=evt.local_track_id,
-            event_type=evt.event_type,
-            zone_name=evt.zone_name,
-            start_timestamp=start_ts,
-            end_timestamp=end_ts,
-            detected_objects=evt.sorted_objects,
-            confidence=evt.summary_confidence,
-            snapshot_path=to_db_relative_path(snap_path),
-            clip_path=clip_rel_path,
-            video_offset_start_sec=round(float(evt.start_timestamp_sec), 3),
-            video_offset_end_sec=round(float(max(evt.start_timestamp_sec, evt.end_timestamp_sec)), 3),
-        )
+        try:
+            if self.cloudinary.is_enabled:
+                snap_cld = self.cloudinary.upload_event_snapshot(
+                    snap_path,
+                    event_type=evt.event_type,
+                    camera_id=camera_id,
+                    session_id=session_id,
+                )
+                if clip_out_path is not None:
+                    clip_cld = self.cloudinary.upload_event_clip(
+                        clip_out_path,
+                        event_type=evt.event_type,
+                        camera_id=camera_id,
+                        session_id=session_id,
+                    )
+
+            inserted = events_repo.insert_event(
+                camera_id=camera_id,
+                session_id=session_id,
+                local_track_id=evt.local_track_id,
+                event_type=evt.event_type,
+                zone_name=evt.zone_name,
+                start_timestamp=start_ts,
+                end_timestamp=end_ts,
+                detected_objects=evt.sorted_objects,
+                confidence=evt.summary_confidence,
+                snapshot_path=to_db_relative_path(snap_path),
+                clip_path=clip_rel_path,
+                video_offset_start_sec=round(float(evt.start_timestamp_sec), 3),
+                video_offset_end_sec=round(float(max(evt.start_timestamp_sec, evt.end_timestamp_sec)), 3),
+                snapshot_cloudinary_url=snap_cld.secure_url if snap_cld else None,
+                snapshot_cloudinary_public_id=snap_cld.public_id if snap_cld else None,
+                clip_cloudinary_url=clip_cld.secure_url if clip_cld else None,
+                clip_cloudinary_public_id=clip_cld.public_id if clip_cld else None,
+                cloudinary_folder=(
+                    clip_cld.asset_folder
+                    if clip_cld
+                    else (snap_cld.asset_folder if snap_cld else None)
+                ),
+            )
+        except Exception:
+            self.cloudinary.cleanup_results((snap_cld, clip_cld))
+            raise
+
+        if self.settings.cloudinary_delete_local_after_upload and snap_cld:
+            remove_file_quietly(snap_path)
+            if clip_cld and clip_out_path is not None:
+                remove_file_quietly(clip_out_path)
+
         return inserted
 
     def process_job(
@@ -153,10 +200,19 @@ class VideoProcessingPipeline:
             raise RuntimeError(msg)
 
         video_path = resolve_stored_path(video_row["storage_path"], self.settings)
+        downloaded_from_cloudinary = False
         if not video_path or not video_path.exists():
-            msg = f"Uploaded video file missing on disk: {video_row['storage_path']}"
-            jobs_repo.mark_job_failed(job_id, msg)
-            raise RuntimeError(msg)
+            cld_video_url = video_row.get("cloudinary_url")
+            if cld_video_url and self.cloudinary.is_enabled:
+                fallback_name = video_row.get("stored_filename") or f"{video_id}.mp4"
+                target_path = (self.settings.uploads_path / fallback_name).resolve()
+                logger.info("Local video missing; downloading %s from Cloudinary for processing.", video_id)
+                video_path = self.cloudinary.download_file(cld_video_url, target_path)
+                downloaded_from_cloudinary = True
+            else:
+                msg = f"Uploaded video file missing on disk: {video_row['storage_path']}"
+                jobs_repo.mark_job_failed(job_id, msg)
+                raise RuntimeError(msg)
 
         session_row = sessions_repo.create_tracking_session(camera_id=camera_id, video_id=video_id)
         session_id = session_row["session_id"]
@@ -358,6 +414,16 @@ class VideoProcessingPipeline:
                 frames_skipped=frames_skipped,
                 events_detected=events_detected,
             )
+            if (
+                (self.settings.cloudinary_delete_local_after_upload or downloaded_from_cloudinary)
+                and video_row.get("cloudinary_url")
+            ):
+                if cap is not None:
+                    cap.release()
+                    cap = None
+                remove_file_quietly(video_path)
+                if self.settings.cloudinary_delete_local_after_upload and video_row.get("thumbnail_cloudinary_url"):
+                    remove_file_quietly(resolve_stored_path(video_row.get("thumbnail_path"), self.settings))
             logger.info(
                 "Video job %s completed (video=%s, session=%s): read=%d selected=%d skipped=%d events=%d",
                 job_id,

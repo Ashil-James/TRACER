@@ -13,10 +13,10 @@ router = APIRouter(tags=["Events"])
 
 def _row_to_event_response(row: dict) -> EventResponse:
     settings = get_settings()
-    snap_url = build_media_url(
+    snap_url = row.get("snapshot_cloudinary_url") or build_media_url(
         row.get("snapshot_path"), "snapshots", settings=settings, require_exists=True
     )
-    clip_url = build_media_url(
+    clip_url = row.get("clip_cloudinary_url") or build_media_url(
         row.get("clip_path"), "clips", settings=settings, require_exists=True
     )
     return EventResponse(
@@ -45,6 +45,11 @@ def _row_to_event_response(row: dict) -> EventResponse:
         thumbnail_url=snap_url,
         snapshot_url=snap_url,
         clip_url=clip_url,
+        snapshot_cloudinary_url=row.get("snapshot_cloudinary_url"),
+        snapshot_cloudinary_public_id=row.get("snapshot_cloudinary_public_id"),
+        clip_cloudinary_url=row.get("clip_cloudinary_url"),
+        clip_cloudinary_public_id=row.get("clip_cloudinary_public_id"),
+        cloudinary_folder=row.get("cloudinary_folder"),
     )
 
 

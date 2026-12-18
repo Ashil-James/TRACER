@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Iterator, Tuple
 
 from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from app.core.config import get_settings
+from app.database.repositories import videos_repo
 
 router = APIRouter(prefix="/media", tags=["Media"])
 
@@ -86,6 +87,13 @@ def serve_media(category: str, filename: str, request: Request):
         ) from exc
 
     if not target.exists() or not target.is_file():
+        cld_url = None
+        try:
+            cld_url = videos_repo.get_cloudinary_url_by_local_filename(category, filename)
+        except Exception:
+            cld_url = None
+        if cld_url:
+            return RedirectResponse(url=cld_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Media file '{filename}' not found.",

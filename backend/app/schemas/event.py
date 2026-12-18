@@ -31,3 +31,8 @@ class EventResponse(BaseModel):
     thumbnail_url: Optional[str] = None
     snapshot_url: Optional[str] = None
     clip_url: Optional[str] = None
+    snapshot_cloudinary_url: Optional[str] = None
+    snapshot_cloudinary_public_id: Optional[str] = None
+    clip_cloudinary_url: Optional[str] = None
+    clip_cloudinary_public_id: Optional[str] = None
+    cloudinary_folder: Optional[str] = None

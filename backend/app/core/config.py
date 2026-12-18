@@ -3,13 +3,15 @@ from __future__ import annotations
 from functools import lru_cache
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
+_DEFAULT_DATABASE_URL = "postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5433/tracer_db"
 
 # Keep Ultralytics settings/cache inside the workspace so restricted/sandboxed
 # environments do not fail trying to access AppData\Roaming\Ultralytics.
@@ -43,9 +45,7 @@ class Settings(BaseSettings):
     api_port: int = 8000
 
     # Database
-    database_url: str = Field(
-        default="postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5432/tracer_db"
-    )
+    database_url: str = Field(default=_DEFAULT_DATABASE_URL)
     db_pool_min_size: int = 2
     db_pool_max_size: int = 10
     run_migrations_on_startup: bool = True
@@ -58,6 +58,20 @@ class Settings(BaseSettings):
     uploads_dir: str = "../storage/uploads"
     snapshots_dir: str = "../storage/snapshots"
     clips_dir: str = "../storage/clips"
+
+    # Cloudinary media storage
+    cloudinary_url: Optional[str] = None
+    cloudinary_cloud_name: Optional[str] = None
+    cloudinary_api_key: Optional[str] = None
+    cloudinary_api_secret: Optional[str] = None
+    cloudinary_enabled: bool = True
+    cloudinary_secure: bool = True
+    cloudinary_root_folder: str = "tracer"
+    cloudinary_videos_folder: str = "tracer/videos"
+    cloudinary_clips_folder: str = "tracer/clips"
+    cloudinary_snapshots_folder: str = "tracer/snapshots"
+    cloudinary_chunk_size_bytes: int = 20 * 1024 * 1024
+    cloudinary_delete_local_after_upload: bool = False
 
     # Upload validation
     max_upload_size_mb: int = 500
@@ -120,16 +134,41 @@ class Settings(BaseSettings):
 
     @field_validator("database_url", mode="before")
     @classmethod
-    def _normalize_database_url(cls, value: str | None) -> str:
-        default_url = "postgresql://tracer_admin:tracer_dev_password@127.0.0.1:5432/tracer_db"
+    def _normalize_database_url(cls, value: Optional[str]) -> str:
         if not value or not str(value).strip():
-            return default_url
+            return _DEFAULT_DATABASE_URL
         cleaned = str(value).strip().strip('"').strip("'")
         if not cleaned:
-            return default_url
+            return _DEFAULT_DATABASE_URL
         if cleaned.startswith("postgres://"):
             cleaned = "postgresql://" + cleaned[len("postgres://") :]
         return cleaned
+
+    @field_validator(
+        "cloudinary_url",
+        "cloudinary_cloud_name",
+        "cloudinary_api_key",
+        "cloudinary_api_secret",
+        mode="before",
+    )
+    @classmethod
+    def _clean_optional_secret(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip().strip('"').strip("'")
+        return cleaned or None
+
+    @field_validator(
+        "cloudinary_root_folder",
+        "cloudinary_videos_folder",
+        "cloudinary_clips_folder",
+        "cloudinary_snapshots_folder",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_cloudinary_folder(cls, value: Optional[str]) -> str:
+        cleaned = str(value or "").strip().strip('"').strip("'").strip("/")
+        return cleaned or "tracer"
 
     @property
     def cors_origins(self) -> List[str]:
@@ -187,6 +226,35 @@ class Settings(BaseSettings):
         if candidate.exists():
             return candidate.resolve()
         return (self.models_path / candidate).resolve()
+
+    @property
+    def resolved_cloudinary_credentials(self) -> Optional[Tuple[str, str, str]]:
+        """
+        Return (cloud_name, api_key, api_secret) when Cloudinary is enabled and configured.
+        Supports either CLOUDINARY_URL or CLOUDINARY_CLOUD_NAME / API_KEY / API_SECRET.
+        """
+        if not self.cloudinary_enabled:
+            return None
+
+        url_cloud = url_key = url_secret = None
+        if self.cloudinary_url:
+            parsed = urlparse(self.cloudinary_url)
+            if parsed.scheme.lower() == "cloudinary":
+                url_cloud = unquote(parsed.hostname) if parsed.hostname else None
+                url_key = unquote(parsed.username) if parsed.username else None
+                url_secret = unquote(parsed.password) if parsed.password else None
+
+        cloud_name = self.cloudinary_cloud_name or url_cloud
+        api_key = self.cloudinary_api_key or url_key
+        api_secret = self.cloudinary_api_secret or url_secret
+
+        if cloud_name and api_key and api_secret:
+            return cloud_name, api_key, api_secret
+        return None
+
+    @property
+    def is_cloudinary_configured(self) -> bool:
+        return self.resolved_cloudinary_credentials is not None
 
 
 @lru_cache

@@ -10,11 +10,18 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from app.core.config import get_settings
 from app.database.repositories import cameras_repo, jobs_repo, videos_repo
 from app.schemas.video import VideoDetailResponse, VideoStatusResponse, VideoUploadResponse
+from app.services.storage.cloudinary_storage import (
+    CloudinaryStorageError,
+    CloudinaryStorageService,
+    CloudinaryUploadResult,
+    get_cloudinary_service,
+)
 from app.services.storage.media_storage import (
     PayloadTooLargeError,
     UnsupportedMediaError,
     build_media_url,
     remove_file_quietly,
+    resolve_stored_path,
     save_uploaded_video,
     to_db_relative_path,
 )
@@ -50,10 +57,10 @@ def _validate_uuid(value: str, field_name: str = "video_id") -> str:
 
 def _row_to_video_detail(row: dict) -> VideoDetailResponse:
     settings = get_settings()
-    thumb_url = build_media_url(
+    thumb_url = row.get("thumbnail_cloudinary_url") or build_media_url(
         row.get("thumbnail_path"), "snapshots", settings=settings, require_exists=True
     )
-    video_url = build_media_url(
+    video_url = row.get("cloudinary_url") or build_media_url(
         row.get("storage_path"), "uploads", settings=settings, require_exists=True
     )
     w = int(row["width"])
@@ -87,7 +94,20 @@ def _row_to_video_detail(row: dict) -> VideoDetailResponse:
         thumbnail_url=thumb_url,
         video_url=video_url,
         clip_url=video_url,
+        cloudinary_url=row.get("cloudinary_url"),
+        cloudinary_public_id=row.get("cloudinary_public_id"),
+        cloudinary_folder=row.get("cloudinary_folder"),
     )
+
+
+def _cleanup_failed_upload(
+    cloudinary_service: CloudinaryStorageService,
+    results: tuple[Optional[CloudinaryUploadResult], ...],
+    *local_paths: Optional[Path],
+) -> None:
+    cloudinary_service.cleanup_results(results)
+    for local_path in local_paths:
+        remove_file_quietly(local_path)
 
 
 @router.post("/upload", response_model=VideoUploadResponse, status_code=status.HTTP_201_CREATED)
@@ -150,6 +170,34 @@ async def upload_video(
     effective_title = (title or "").strip() or Path(original_filename).stem
     file_format = Path(original_filename).suffix.lstrip(".").upper() or "MP4"
 
+    cloudinary_service = get_cloudinary_service(settings)
+    video_cld: Optional[CloudinaryUploadResult] = None
+    thumb_cld: Optional[CloudinaryUploadResult] = None
+
+    if cloudinary_service.is_enabled:
+        try:
+            video_cld = cloudinary_service.upload_video(
+                saved_path,
+                video_id=video_id,
+                camera_id=camera["camera_id"],
+                title=effective_title[:200],
+            )
+            if metadata.thumbnail_path:
+                thumb_cld = cloudinary_service.upload_video_thumbnail(
+                    metadata.thumbnail_path,
+                    video_id=video_id,
+                    camera_id=camera["camera_id"],
+                )
+        except CloudinaryStorageError as exc:
+            _cleanup_failed_upload(cloudinary_service, (video_cld, thumb_cld), saved_path, thumb_path)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Cloudinary upload failed: {exc}",
+            ) from exc
+        except Exception:
+            _cleanup_failed_upload(cloudinary_service, (video_cld, thumb_cld), saved_path, thumb_path)
+            raise
+
     try:
         created = videos_repo.create_video_with_job(
             video_id=video_id,
@@ -172,10 +220,14 @@ async def upload_video(
             ),
             recorded_at=parsed_recorded_at,
             initial_status="queued",
+            cloudinary_url=video_cld.secure_url if video_cld else None,
+            cloudinary_public_id=video_cld.public_id if video_cld else None,
+            cloudinary_folder=video_cld.asset_folder if video_cld else None,
+            thumbnail_cloudinary_url=thumb_cld.secure_url if thumb_cld else None,
+            thumbnail_cloudinary_public_id=thumb_cld.public_id if thumb_cld else None,
         )
     except Exception:
-        remove_file_quietly(saved_path)
-        remove_file_quietly(thumb_path)
+        _cleanup_failed_upload(cloudinary_service, (video_cld, thumb_cld), saved_path, thumb_path)
         raise
 
     worker = getattr(request.app.state, "video_worker", None)
@@ -184,10 +236,10 @@ async def upload_video(
 
     video_row = created["video"]
     job_row = created["job"]
-    thumb_url = build_media_url(
+    thumb_url = video_row.get("thumbnail_cloudinary_url") or build_media_url(
         video_row.get("thumbnail_path"), "snapshots", settings=settings, require_exists=True
     )
-    video_url = build_media_url(
+    video_url = video_row.get("cloudinary_url") or build_media_url(
         video_row.get("storage_path"), "uploads", settings=settings, require_exists=True
     )
 
@@ -214,6 +266,9 @@ async def upload_video(
         thumbnail_url=thumb_url,
         video_url=video_url,
         clip_url=video_url,
+        cloudinary_url=video_row.get("cloudinary_url"),
+        cloudinary_public_id=video_row.get("cloudinary_public_id"),
+        cloudinary_folder=video_row.get("cloudinary_folder"),
     )
 
 
@@ -276,18 +331,32 @@ def delete_video(video_id: str) -> dict:
         )
 
     settings = get_settings()
+    cloudinary_service = get_cloudinary_service(settings)
     video_info = deleted["video"]
     for raw in (video_info.get("storage_path"), video_info.get("thumbnail_path")):
-        from app.services.storage.media_storage import resolve_stored_path
-
         resolved = resolve_stored_path(raw, settings)
         remove_file_quietly(resolved)
 
+    if cloudinary_service.is_enabled:
+        if video_info.get("cloudinary_public_id"):
+            cloudinary_service.delete_asset(video_info["cloudinary_public_id"], resource_type="video")
+        if video_info.get("thumbnail_cloudinary_public_id"):
+            cloudinary_service.delete_asset(
+                video_info["thumbnail_cloudinary_public_id"], resource_type="image"
+            )
+
     for media in deleted["event_media"]:
         for raw in (media.get("snapshot_path"), media.get("clip_path")):
-            from app.services.storage.media_storage import resolve_stored_path
-
             resolved = resolve_stored_path(raw, settings)
             remove_file_quietly(resolved)
+        if cloudinary_service.is_enabled:
+            if media.get("snapshot_cloudinary_public_id"):
+                cloudinary_service.delete_asset(
+                    media["snapshot_cloudinary_public_id"], resource_type="image"
+                )
+            if media.get("clip_cloudinary_public_id"):
+                cloudinary_service.delete_asset(
+                    media["clip_cloudinary_public_id"], resource_type="video"
+                )
 
     return {"deleted": True, "video_id": valid_id}
