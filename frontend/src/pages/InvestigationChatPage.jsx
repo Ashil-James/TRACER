@@ -1,28 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowUp, Upload, Video, ChevronDown, Play, Users, Clock3 } from 'lucide-react'
+import { ArrowUp, Upload, Video, ChevronDown, Play, Users, Clock3, SquarePen } from 'lucide-react'
 import { useTracer, pending } from '@/context/TracerContext'
-import { Moment } from '@/components/shared/Moment'
+import { Moments, ChatPlayer } from '@/components/shared/Moment'
+import { sourceFor } from '@/lib/moments'
 import { UploadForm } from '@/pages/VideoUploadPage'
 import { formatDuration } from '@/lib/utils'
 
 import { Aperture } from '@/components/shared/Aperture'
 
-const Contours = React.memo(function Contours() {
-  return (
-    <svg className="contours" viewBox="0 0 1200 340" preserveAspectRatio="none" aria-hidden="true">
-      {Array.from({ length: 64 }, (_, i) => {
-        const t = i / 63
-        return (
-          <path
-            key={i}
-            d={`M-4 ${40 + t * 216} C220 ${40 + 360 * t} 290 ${360 - t * 280} 640 ${222 + 85 * t} S1010 ${35 + 380 * t} 1204 ${54 + 135 * t}`}
-          />
-        )
-      })}
-    </svg>
-  )
-})
 export function InvestigationChatPage() {
   const { active, investigations, ask, searching, videos, offline } = useTracer()
   const location = useLocation()
@@ -44,6 +30,30 @@ export function InvestigationChatPage() {
     navigate(kind === 'all' ? '/' : '/?' + kind + '=' + encodeURIComponent(id))
   }
   const [hint, setHint] = useState('')
+  const [selection, setSelection] = useState(null)
+  const trigger = useRef(null)
+  const preview =
+    active && selection?.chatId === active ? sourceFor(selection.result, videos) : null
+  function jump(result, seconds, button) {
+    trigger.current = button
+    setSelection({ result, seconds, chatId: active })
+  }
+  function closePlayer() {
+    setSelection(null)
+    trigger.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => {
+    setSelection(null)
+  }, [active])
+  useEffect(() => {
+    if (!preview) return
+    trigger.current?.scrollIntoView({ block: 'nearest' })
+    function escape(event) {
+      if (event.key === 'Escape' && !document.fullscreenElement) closePlayer()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [selection, preview?.video_id])
   const latest = useRef()
   const input = useRef()
   const previousChat = useRef()
@@ -81,12 +91,14 @@ export function InvestigationChatPage() {
     setHint('')
   }
   return (
-    <section className={'chat ' + (chat ? '' : 'welcome')}>
+    <section className={'chat ' + (chat ? (preview ? 'with-player' : 'thread') : 'welcome')}>
       {chat && (
         <header className="chat-top flex items-center justify-between gap-3 border-b py-4 px-6 md:px-14 text-sm">
-          {video ? (
+          {preview ? (
+            <span className="truncate font-medium">{chat.title}</span>
+          ) : video ? (
             <Link
-              className="flex items-center gap-2 truncate font-medium text-violet-800"
+              className="chat-source flex items-center gap-2 truncate font-medium"
               to={'/videos/' + videoId + '?chat=' + active}
             >
               <Video size={17} />
@@ -96,14 +108,23 @@ export function InvestigationChatPage() {
             <span className="truncate">{title || cameras.get(scope) || 'All videos'}</span>
           )}
           {video && (
-            <Link className="shrink-0 text-muted-foreground" to={'/?video=' + videoId}>
+            <Link className="fresh-chat shrink-0" to={'/?video=' + videoId}>
+              <SquarePen size={15} />
               New chat
             </Link>
           )}
         </header>
       )}
+      {preview && (
+        <ChatPlayer
+          key={preview.video_id}
+          selection={selection}
+          video={preview}
+          onClose={closePlayer}
+        />
+      )}
       {chat ? (
-        <div className="overflow-y-auto flex-1 px-5">
+        <div className="chat-log overflow-y-auto flex-1 px-5">
           <div
             key={active}
             className="conversation py-8 mx-auto space-y-7 messages"
@@ -121,31 +142,17 @@ export function InvestigationChatPage() {
                 </p>
               ) : (
                 <div key={n} className="reply" ref={n === lastIndex ? latest : null}>
-                  <div className="flex items-start gap-3">
+                  <div className="answer-text flex items-start gap-3">
                     <Aperture size={26} />
                     <p>{m.content}</p>
                   </div>
-                  {m.results?.map((r) => {
-                    const source = videos.find(
-                      (v) =>
-                        v.video_id === r.video_id &&
-                        (!r.session_id || !v.session_id || v.session_id === r.session_id),
-                    )
-                    return source ? (
-                      <Moment
-                        key={r.event_id}
-                        result={r}
-                        results={m.results}
-                        video={source}
-                        showTitle={!videoId}
-                        chatId={active}
-                      />
-                    ) : (
-                      <p key={r.event_id} className="text-muted-foreground text-sm">
-                        This result is no longer available.
-                      </p>
-                    )
-                  })}
+                  <Moments
+                    results={m.results}
+                    videos={videos}
+                    showTitle={!videoId}
+                    selection={preview ? selection : null}
+                    onJump={jump}
+                  />
                 </div>
               ),
             )}
@@ -165,27 +172,45 @@ export function InvestigationChatPage() {
         </div>
       ) : (
         <div className="text-center">
-          <Contours />
+          <div className="panorama" aria-hidden="true" />
           <div className={'hero-mark' + (waiting ? ' processing' : '')}>
-            <Aperture size={70} />
+            {waiting ? (
+              <Aperture size={62} />
+            ) : (
+              <span className="film-mark" aria-hidden="true">
+                <i />
+                <i />
+                <i>
+                  <Play fill="currentColor" size={26} />
+                </i>
+              </span>
+            )}
           </div>
           <h1 key={blocked ? 'pending' : 'ready'}>
-            {firstUpload
-              ? 'Ask about a video'
-              : waiting
-                ? 'Processing video…'
-                : blocked
-                  ? 'Video unavailable'
-                  : videoId
-                    ? 'Ask about this video'
-                    : 'Ask about your videos'}
+            {firstUpload ? (
+              <>
+                Ask about <em>a video</em>
+              </>
+            ) : waiting ? (
+              'Processing video…'
+            ) : blocked ? (
+              'Video unavailable'
+            ) : videoId ? (
+              <>
+                Ask about <em>this video</em>
+              </>
+            ) : (
+              <>
+                Ask about <em>your videos</em>
+              </>
+            )}
           </h1>
           {unavailable && (
             <p className="truncate mx-auto max-w-[80%] -mt-4 mb-6 text-muted-foreground">{title}</p>
           )}
         </div>
       )}
-      <div className="conversation mx-auto px-4 sm:px-0 pb-6">
+      <div className="composer-wrap conversation mx-auto px-4 sm:px-0 pb-6">
         {firstUpload ? (
           <div className="upload-panel first-upload">
             <UploadForm />

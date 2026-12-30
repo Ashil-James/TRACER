@@ -37,7 +37,7 @@ export function VideoPlayerPage() {
       setEvents(undefined)
       listEvidence({ videoId })
         .then((r) => {
-          if (current) setEvents(r.data.filter((e) => !e.is_mock))
+          if (current) setEvents(r.data.filter((e) => !e.is_mock && e.timestamp_sec != null))
         })
         .catch(() => {
           if (current) setEvents(null)
@@ -65,7 +65,16 @@ export function VideoPlayerPage() {
       </div>
     )
   if (source?.video_id)
-    return <Navigate replace to={'/videos/' + source.video_id + '?t=' + source.timestamp_sec} />
+    return (
+      <Navigate
+        replace
+        to={
+          '/videos/' +
+          source.video_id +
+          (source.timestamp_sec == null ? '' : '?t=' + source.timestamp_sec)
+        }
+      />
+    )
   return (
     <div className="page">
       <div className="wrap player">

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 360" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="far" x2="0" y2="1">
+      <stop stop-color="#d6c9f7"/><stop offset=".7" stop-color="#eee9ff"/>
+    </linearGradient>
+    <linearGradient id="middle" x2="0" y2="1">
+      <stop stop-color="#c1b4ee"/><stop offset=".8" stop-color="#e7e3fb"/>
+    </linearGradient>
+    <linearGradient id="near" x2="0" y2="1">
+      <stop stop-color="#a899dd"/><stop offset=".88" stop-color="#dbd3fa"/>
+    </linearGradient>
+    <linearGradient id="front" x2="0" y2="1">
+      <stop stop-color="#9383cf"/><stop offset="1" stop-color="#bfb1ee"/>
+    </linearGradient>
+    <filter id="ridge" x="-5%" width="110%">
+      <feTurbulence type="fractalNoise" baseFrequency=".026 .04" numOctaves="4" seed="17" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="19" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="grain">
+      <feTurbulence type="fractalNoise" baseFrequency=".75" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <path id="bird" d="M0 0 Q7 0 10 5 Q12 1 21 -2 Q13 2 10 8 Q6 3 0 0" fill="#9387bd"/>
+  </defs>
+  <g opacity=".74">
+    <use href="#bird" transform="translate(1172 64) rotate(-9) scale(.86)"/>
+    <use href="#bird" transform="translate(1208 38) rotate(7) scale(.63)"/>
+    <use href="#bird" transform="translate(1144 49) rotate(8) scale(.45)"/>
+  </g>
+  <g filter="url(#ridge)">
+    <path fill="url(#far)" d="M-20 85 60 106 142 101 243 144 304 136 397 165 480 161 562 196 639 188 710 207 786 188 842 192 917 158 980 156 1040 133 1115 146 1170 136 1230 103 1273 108 1350 70 1380 79 1460 55 V390 H-20Z"/>
+    <path fill="url(#middle)" d="M-20 58 65 88 95 91 156 130 256 150 303 171 381 179 468 208 555 213 613 230 708 234 816 221 928 227 1010 200 1108 187 1160 161 1223 164 1310 123 1356 127 1460 99 V390 H-20Z"/>
+    <path fill="url(#near)" opacity=".78" d="M-20 134 88 166 153 174 234 206 330 225 424 228 495 250 570 261 655 255 727 267 796 248 877 244 974 214 1028 219 1088 205 1177 211 1276 178 1365 167 1460 144 V390 H-20Z"/>
+    <path fill="url(#middle)" d="M-20 200 164 230 290 245 388 254 464 273 562 280 720 305 887 253 1033 257 1111 234 1202 225 1346 195 1460 199 V390 H-20Z"/>
+    <path fill="url(#near)" d="M-20 190 45 198 120 221 191 235 268 261 330 264 437 296 568 306 653 322 781 316 926 274 1054 265 1172 233 1246 234 1330 203 1460 187 V390 H-20Z"/>
+    <path fill="url(#front)" opacity=".78" d="M-20 243 83 255 180 289 267 292 395 328 562 344 650 363 790 365 924 317 1041 301 1122 285 1203 283 1319 246 1394 245 1460 220 V390 H-20Z"/>
+    <path fill="#9987ce" opacity=".7" d="M-20 277 68 303 143 301 226 332 364 354 435 370 930 370 1061 347 1166 333 1270 297 1361 281 1460 246 V390 H-20Z"/>
+  </g>
+  <rect width="100%" height="100%" opacity=".065" filter="url(#grain)"/>
+</svg>

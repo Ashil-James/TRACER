@@ -1,14 +1,14 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom'
 import {
   History,
   Video,
-  Plus,
+  SquarePen,
   Menu,
   X,
   LoaderCircle,
   CloudOff,
-  MessageSquare,
+  MessageCircle,
   PanelLeft,
 } from 'lucide-react'
 import { Aperture } from '@/components/shared/Aperture'
@@ -49,6 +49,26 @@ export function AppShell({ children }) {
   const { loading, retrying, offline, refresh, active, investigations, videos, upload } =
     useTracer()
   const [open, setOpen] = useState(false)
+  const menuButton = useRef(null)
+  const closeButton = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    closeButton.current?.focus()
+    function closeMenu(event) {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        menuButton.current?.focus()
+      }
+    }
+    const desktop = window.matchMedia('(min-width:768px)')
+    const reset = () => setOpen(false)
+    desktop.addEventListener('change', reset)
+    window.addEventListener('keydown', closeMenu)
+    return () => {
+      desktop.removeEventListener('change', reset)
+      window.removeEventListener('keydown', closeMenu)
+    }
+  }, [open])
   const [hidden, setHidden] = useState(false)
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
@@ -68,7 +88,7 @@ export function AppShell({ children }) {
       </main>
     )
   return (
-    <div className="flex h-dvh overflow-hidden">
+    <div className="app-frame flex h-dvh overflow-hidden">
       {open && (
         <button
           aria-label="Close menu"
@@ -76,12 +96,22 @@ export function AppShell({ children }) {
           onClick={() => setOpen(false)}
         />
       )}
-      <aside data-open={open}
+      <aside
+        id="navigation"
+        aria-label="Navigation"
+        data-open={open}
         className={'rail ' + (open ? 'flex' : 'hidden') + (hidden ? ' md:hidden' : ' md:flex')}
       >
-        <div className="flex items-center justify-between px-2 mb-8">
-          <Brand />
-          <button className="icon md:hidden" aria-label="Close" onClick={() => setOpen(false)}>
+        <div className="rail-header flex items-center justify-between">
+          <Link to="/" aria-label="Tracer home" onClick={() => setOpen(false)}>
+            <Brand />
+          </Link>
+          <button
+            ref={closeButton}
+            className="icon md:hidden"
+            aria-label="Close"
+            onClick={() => setOpen(false)}
+          >
             <X size={18} />
           </button>
           <button
@@ -93,7 +123,7 @@ export function AppShell({ children }) {
           </button>
         </div>
         <button className="navitem new" onClick={() => go(null)}>
-          <Plus />
+          <SquarePen />
           New investigation
         </button>
         <NavLink to="/videos" className="navitem" onClick={() => setOpen(false)}>
@@ -105,33 +135,47 @@ export function AppShell({ children }) {
           History
         </NavLink>
         {investigations.length > 0 && (
-          <div className="mt-5 border-t pt-6 overflow-y-auto">
-            <h2 className="px-3 text-[13px] font-medium text-muted-foreground mb-2">Recent</h2>
+          <div className="recent-list">
+            <h2 className="recent-caption">Recent chats</h2>
             {investigations.slice(0, 6).map((i) => (
               <button
                 key={i.id}
                 onClick={() => go(i.id)}
                 className="recent"
-                aria-current={active === i.id ? 'page' : undefined}
+                aria-current={pathname === '/' && active === i.id ? 'page' : undefined}
                 title={i.title}
               >
-                <MessageSquare size={15} />
-                <span className="truncate">{i.title}</span>
+                <MessageCircle size={16} />
+                <span className="min-w-0">
+                  <span className="line-clamp-2 break-words">{i.title}</span>
+                  {i.video_title && (
+                    <span className="recent-source block truncate">{i.video_title}</span>
+                  )}
+                </span>
               </button>
             ))}
           </div>
         )}
       </aside>
-      <main className="workspace relative flex flex-1 min-w-0 flex-col">
-        <div className="flex md:hidden items-center gap-4 border-b px-4 py-3">
-          <button aria-label="Menu" onClick={() => setOpen(true)}>
+      <main
+        inert={open ? '' : undefined}
+        className="workspace relative flex flex-1 min-w-0 flex-col"
+      >
+        <div className="mobile-bar flex md:hidden items-center gap-4 px-4 py-3">
+          <button
+            ref={menuButton}
+            aria-controls="navigation"
+            aria-expanded={open}
+            aria-label="Menu"
+            onClick={() => setOpen(true)}
+          >
             <Menu size={21} />
           </button>
           <Brand />
         </div>
         {hidden && (
           <button
-            className="hidden md:block absolute z-10 top-3 left-2 icon"
+            className="restore-rail hidden md:block absolute z-10 top-3 left-2 icon"
             aria-label="Show sidebar"
             onClick={() => setHidden(false)}
           >

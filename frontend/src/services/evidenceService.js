@@ -15,7 +15,8 @@ export function normalizeEventRecord(raw) {
     camera_name: raw.camera_name || raw.camera_id,
     video_filename: raw.video_filename,
     detected_objects: Array.isArray(raw.detected_objects) ? raw.detected_objects : [],
-    timestamp_sec: typeof raw.timestamp_sec === 'number' ? raw.timestamp_sec : 0,
+    timestamp_sec:
+      Number.isFinite(raw.timestamp_sec) && raw.timestamp_sec >= 0 ? raw.timestamp_sec : null,
     end_timestamp_sec: typeof raw.end_timestamp_sec === 'number' ? raw.end_timestamp_sec : null,
     thumbnail_url: resolveMediaUrl(raw.thumbnail_url || raw.snapshot_url),
     snapshot_url: resolveMediaUrl(raw.snapshot_url || raw.thumbnail_url),
