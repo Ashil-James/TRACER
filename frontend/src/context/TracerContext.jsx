@@ -127,10 +127,13 @@ export function TracerProvider({ children }) {
     setRetrying(false)
     setVideos((prev) => prev.filter((v) => v.video_id !== id))
   }
-  async function ask(query, camera, videoId) {
+  async function ask(query, camera, videoId, { inPlayer = false } = {}) {
     const video = videos.find((v) => v.video_id === videoId)
     if (searching || (videoId && video?.status !== 'Completed')) return
-    const id = active || 'inv_' + Date.now()
+    const continuing =
+      active &&
+      (!inPlayer || investigations.some((chat) => chat.id === active && chat.video_id === videoId))
+    const id = continuing ? active : 'inv_' + Date.now()
     const now = new Date().toISOString()
     const current = investigations.find((i) => i.id === id) || {
       id,
@@ -149,7 +152,13 @@ export function TracerProvider({ children }) {
       },
       ...prev.filter((i) => i.id !== id),
     ])
-    if (!active) navigate('/?chat=' + id, { replace: true })
+    if (!continuing) {
+      if (inPlayer) {
+        const next = new URLSearchParams(params)
+        next.set('chat', id)
+        navigate({ search: next.toString() }, { replace: true })
+      } else navigate('/?chat=' + id, { replace: true })
+    }
     setSearching(id)
     let answer
     try {

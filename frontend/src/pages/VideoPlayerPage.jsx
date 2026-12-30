@@ -1,7 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Link, useParams, useSearchParams, Navigate } from 'react-router-dom'
-import { Button } from '@/components/ui/button'
-import { MessageCircle, ChevronLeft } from 'lucide-react'
+import { ChatMessages } from '@/components/shared/ChatMessages'
+import { playMoment } from '@/lib/moments'
+import {
+  ArrowUp,
+  ChevronLeft,
+  ChevronDown,
+  Play,
+  Users,
+  Clock3,
+  Scan,
+  MessageCircle,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { useTracer, pending } from '@/context/TracerContext'
 import { Busy, VideoStatus } from '@/components/layout/AppShell'
@@ -13,9 +23,36 @@ import { formatDateTime, formatTimestampLabel } from '@/lib/utils'
 
 export function VideoPlayerPage() {
   const { videoId, eventId } = useParams()
-  const { videos, refresh, offline } = useTracer()
+  return <VideoDetails key={videoId || eventId} />
+}
+function VideoDetails() {
+  const { videoId, eventId } = useParams()
+  const { videos, refresh, offline, investigations, active, searching, ask } = useTracer()
   const [params] = useSearchParams()
   const player = useRef()
+  const [question, setQuestion] = useState('')
+  const [selection, setSelection] = useState(null)
+  const [attempt, retry] = useState(0)
+  const latest = useRef()
+  const log = useRef()
+  const chat = investigations.find((i) => i.id === active && i.video_id === videoId)
+  useEffect(() => {
+    if (latest.current && log.current) log.current.scrollTop = latest.current.offsetTop - 14
+  }, [chat?.messages.length, chat?.id])
+  function jump(result, seconds) {
+    const media = player.current
+    if (!media || !media.readyState || !playMoment(media, seconds)) {
+      toast.error('This moment is unavailable.')
+      return
+    }
+    setSelection({ result, seconds })
+    media.scrollIntoView({ block: 'nearest' })
+  }
+  function send(text) {
+    if (!text.trim() || searching || offline || video?.status !== 'Completed') return
+    ask(text.trim(), 'all', videoId, { inPlayer: true })
+    setQuestion('')
+  }
   const [overlay, setOverlay] = useState(false)
   const [busy, setBusy] = useState(true)
   const [failed, setFailed] = useState(false)
@@ -75,132 +112,237 @@ export function VideoPlayerPage() {
         }
       />
     )
+  const ready = video?.status === 'Completed'
+  const title = video?.title || video?.filename
+  const playable = video?.video_url && !failed
   return (
-    <div className="page">
+    <div className="page collection watch-page">
       <div className="wrap player">
-        <div className="flex items-center justify-between gap-2 mb-6">
-          <Link
-            className="inline-flex items-center text-sm text-muted-foreground"
-            to={params.has('chat') ? '/?chat=' + params.get('chat') : '/videos'}
-          >
-            <ChevronLeft size={16} /> {params.has('chat') ? 'Back to chat' : 'Videos'}
+        <nav className="flex items-center justify-between text-sm text-muted-foreground mb-5">
+          <Link to="/videos" className="inline-flex items-center gap-1">
+            <ChevronLeft size={16} /> Videos
           </Link>
-          {video?.status === 'Completed' && (
-            <Button asChild variant="secondary">
-              <Link to={'/?video=' + videoId}>
-                <MessageCircle />
-                Ask a question
-              </Link>
-            </Button>
+          {active && (
+            <Link className="fresh-chat" to={'/?chat=' + active}>
+              <MessageCircle size={15} />
+              Open chat
+            </Link>
           )}
-        </div>
+        </nav>
         {!video ? (
           <p>Video unavailable.</p>
         ) : (
           <>
-            <h1 className="break-words !mb-1">{video.title || video.filename}</h1>
-            <p className="text-sm text-muted-foreground mb-6">
-              {video.camera_name} · {formatDateTime(video.recorded_at || video.uploaded_at)}
-            </p>
-            <div className="screen relative rounded-2xl bg-black overflow-hidden text-white">
-              {video.video_url && !failed ? (
-                <>
-                  <video
-                    ref={player}
-                    className="w-full aspect-video max-h-[58vh]"
-                    controls
-                    playsInline
-                    autoPlay={params.get('autoplay') === '1'}
-                    src={video.video_url}
-                    onLoadedMetadata={(e) => {
-                      const t = Number(params.get('t'))
-                      if (t > 0 && t < e.target.duration) e.target.currentTime = t
-                    }}
-                    onWaiting={() => setBusy(true)}
-                    onCanPlay={() => setBusy(false)}
-                    onPlaying={() => setBusy(false)}
-                    onError={() => setFailed(true)}
-                  />
-                  {busy && (
-                    <div className="absolute inset-0 pointer-events-none grid place-items-center">
-                      <Busy>Loading video…</Busy>
-                    </div>
-                  )}
-                  {overlay && <TrackOverlay video={video} videoRef={player} visible />}
-                </>
-              ) : (
-                <p className="empty !text-white">Playback unavailable.</p>
-              )}
-            </div>
-            <div className="player-detail flex gap-4 flex-wrap items-center justify-between my-5 text-sm">
-              {video.track_counts && video.status === 'Completed' ? (
-                <>
-                  <span>{trackSummary(video.track_counts)}</span>
-                  <label className="flex gap-2">
-                    <input
-                      type="checkbox"
-                      checked={overlay}
-                      onChange={(e) => setOverlay(e.target.checked)}
+            <header className="watch-title">
+              <h1>{title}</h1>
+              <p>
+                {[
+                  video.camera_name,
+                  formatDateTime(video.recorded_at || video.uploaded_at),
+                  video.duration_sec > 0 && formatTimestampLabel(video.duration_sec),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            </header>
+            <div className="watch-grid">
+              <div className="screen relative bg-black overflow-hidden text-white">
+                {playable ? (
+                  <>
+                    <video
+                      key={attempt}
+                      ref={player}
+                      controls
+                      playsInline
+                      aria-label={title}
+                      poster={video.thumbnail_url || undefined}
+                      autoPlay={params.get('autoplay') === '1'}
+                      src={video.video_url}
+                      onLoadedMetadata={(e) => {
+                        const t = Number(params.get('t'))
+                        if (t > 0 && t < e.target.duration) e.target.currentTime = t
+                      }}
+                      onWaiting={() => setBusy(true)}
+                      onLoadedData={() => setBusy(false)}
+                      onCanPlay={() => setBusy(false)}
+                      onPlaying={() => setBusy(false)}
+                      onError={() => setFailed(true)}
                     />
-                    Show tracking boxes
-                  </label>
-                </>
-              ) : (
-                <VideoStatus video={video} />
-              )}
-            </div>
-            {video.status === 'Completed' &&
-              (events === undefined ? (
-                <Busy>Loading events…</Busy>
-              ) : events === null ? (
-                <p>Couldn’t load events.</p>
-              ) : events.length ? (
-                <details open>
-                  <summary>Detected events</summary>
-                  {events
-                    .slice()
-                    .sort((a, b) => a.timestamp_sec - b.timestamp_sec)
-                    .map((e) => (
+                    {busy && (
+                      <div className="absolute inset-0 pointer-events-none grid place-items-center">
+                        <Busy>Loading video…</Busy>
+                      </div>
+                    )}
+                    {ready && overlay && <TrackOverlay video={video} videoRef={player} visible />}
+                  </>
+                ) : (
+                  <div className="text-center text-sm">
+                    Playback unavailable.
+                    {video.video_url && (
                       <button
-                        className="row w-full text-left"
-                        key={e.event_id}
+                        className="block mx-auto mt-2 underline"
                         onClick={() => {
-                          if (player.current) {
-                            player.current.currentTime = e.timestamp_sec
-                            player.current.play().catch(() => {})
-                          }
+                          setBusy(true)
+                          setFailed(false)
+                          retry((n) => n + 1)
                         }}
                       >
-                        <span className="text-violet-700 tabular-nums">
-                          {formatTimestampLabel(e.timestamp_sec)}
-                        </span>
-                        {e.vlm_caption ||
-                          [e.primary_class, e.event_type, e.zone_name]
-                            .filter(Boolean)
-                            .join(' · ')
-                            .replaceAll('_', ' ')}
+                        Try again
                       </button>
-                    ))}
-                  {events.length === 500 && <small>Showing the latest 500 events.</small>}
-                </details>
-              ) : (
-                <p>No events detected.</p>
-              ))}
-            {!pending(video) && (
-              <button
-                disabled={queueing || offline}
-                className="text-sm mt-6 text-violet-700"
-                onClick={restart}
-              >
-                {queueing ? (
-                  <Busy>Starting…</Busy>
-                ) : video.status === 'Failed' ? (
-                  'Try again'
-                ) : (
-                  'Reprocess video'
+                    )}
+                  </div>
                 )}
-              </button>
-            )}
+              </div>
+              <section className="watch-chat" aria-label="Ask about this video">
+                {chat ? (
+                  <div
+                    ref={log}
+                    role="log"
+                    aria-label="Questions and answers"
+                    className="messages space-y-5"
+                  >
+                    <ChatMessages
+                      chat={chat}
+                      videos={[video]}
+                      videoId={videoId}
+                      latest={latest}
+                      selection={selection}
+                      jump={jump}
+                      loading={searching === active}
+                    />
+                  </div>
+                ) : (
+                  <div className="watch-start">
+                    <h2>
+                      Ask about <em>this video</em>
+                    </h2>
+                    {ready && (
+                      <>
+                        <button
+                          disabled={!!searching || offline}
+                          onClick={() => send('What happened in this video?')}
+                        >
+                          <Clock3 size={16} />
+                          What happened in this video?
+                        </button>
+                        <button
+                          disabled={!!searching || offline}
+                          onClick={() => send('How many people were detected?')}
+                        >
+                          <Users size={16} />
+                          How many people were detected?
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {!ready && (
+                  <div className="watch-status" role="status">
+                    <VideoStatus video={video} />
+                    {pending(video) ? (
+                      <p>You can send questions when processing finishes.</p>
+                    ) : (
+                      <button disabled={queueing || offline} onClick={restart}>
+                        {queueing ? 'Starting…' : 'Retry processing'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {offline && <p className="watch-status">Reconnect to ask a question.</p>}
+                {searching && searching !== active && <Busy>Finishing your last question…</Busy>}
+                {(ready || pending(video)) && (
+                  <form
+                    className="watch-input"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      send(question)
+                    }}
+                  >
+                    <input
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      aria-label="Ask a question"
+                      placeholder={
+                        !ready ? 'Draft a question…' : chat ? 'Ask a follow-up…' : 'Ask a question…'
+                      }
+                    />
+                    <button
+                      className="send"
+                      aria-label="Send question"
+                      disabled={!ready || offline || !!searching || !question.trim()}
+                    >
+                      <ArrowUp size={20} />
+                    </button>
+                  </form>
+                )}
+              </section>
+              {ready && (
+                <section className="watch-tools">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    {video.track_counts && (
+                      <>
+                        <span>{trackSummary(video.track_counts)}</span>
+                        {playable && (
+                          <button
+                            className="tracking-toggle"
+                            aria-pressed={overlay}
+                            onClick={() => setOverlay(!overlay)}
+                          >
+                            <Scan size={16} />
+                            {overlay ? 'Hide tracking boxes' : 'Show tracking boxes'}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <details>
+                    <summary className="flex items-center gap-2">
+                      Detected events <ChevronDown size={16} className="ml-auto" />
+                    </summary>
+                    {events === undefined ? (
+                      <Busy>Loading events…</Busy>
+                    ) : events === null ? (
+                      <p>Couldn’t load events.</p>
+                    ) : events.length ? (
+                      <div className="event-list">
+                        {events
+                          .slice()
+                          .sort((a, b) => a.timestamp_sec - b.timestamp_sec)
+                          .map((e) => (
+                            <button
+                              className="row w-full text-left"
+                              key={e.event_id}
+                              disabled={!playable || busy}
+                              aria-pressed={selection?.result === e}
+                              onClick={() => jump(e, e.timestamp_sec)}
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <Play size={11} fill="currentColor" />
+                                {formatTimestampLabel(e.timestamp_sec)}
+                              </span>
+                              {e.vlm_caption ||
+                                [e.primary_class, e.event_type, e.zone_name]
+                                  .filter(Boolean)
+                                  .join(' · ')
+                                  .replaceAll('_', ' ')}
+                            </button>
+                          ))}
+                        {events.length === 500 && <small>Showing the latest 500 events.</small>}
+                      </div>
+                    ) : (
+                      <p>No events detected.</p>
+                    )}
+                    <button
+                      className="mt-4 text-sm text-violet-700"
+                      onClick={restart}
+                      disabled={queueing || offline}
+                    >
+                      {queueing ? <Busy>Starting…</Busy> : 'Reprocess video'}
+                    </button>
+                  </details>
+                </section>
+              )}
+            </div>
           </>
         )}
       </div>

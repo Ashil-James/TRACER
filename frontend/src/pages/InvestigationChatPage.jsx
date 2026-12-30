@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowUp, Upload, Video, ChevronDown, Play, Users, Clock3, SquarePen } from 'lucide-react'
 import { useTracer, pending } from '@/context/TracerContext'
-import { Moments, ChatPlayer } from '@/components/shared/Moment'
+import { ChatMessages } from '@/components/shared/ChatMessages'
+import { ChatPlayer } from '@/components/shared/Moment'
 import { sourceFor } from '@/lib/moments'
 import { PageMark } from '@/components/shared/Library'
 import { UploadForm } from '@/pages/VideoUploadPage'
@@ -132,43 +133,15 @@ export function InvestigationChatPage() {
             role="log"
             aria-label="Questions and answers"
           >
-            {chat.messages.map((m, n) =>
-              m.role === 'user' ? (
-                <p
-                  key={n}
-                  ref={n === lastIndex ? latest : null}
-                  className="question ml-auto max-w-[85%] w-fit bg-[#f2effc] px-5 py-3 rounded-2xl whitespace-pre-wrap break-words"
-                >
-                  {m.content}
-                </p>
-              ) : (
-                <div key={n} className="reply" ref={n === lastIndex ? latest : null}>
-                  <div className="answer-text flex items-start gap-3">
-                    <Aperture size={26} />
-                    <p>{m.content}</p>
-                  </div>
-                  <Moments
-                    results={m.results}
-                    videos={videos}
-                    showTitle={!videoId}
-                    selection={preview ? selection : null}
-                    onJump={jump}
-                  />
-                </div>
-              ),
-            )}
-            {searching === active && (
-              <div role="status" className="searching">
-                <span aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                {videoId ? 'Checking this video…' : 'Searching videos…'}
-              </div>
-            )}
+            <ChatMessages
+              chat={chat}
+              videos={videos}
+              videoId={videoId}
+              latest={latest}
+              selection={preview ? selection : null}
+              jump={jump}
+              loading={searching === active}
+            />
           </div>
         </div>
       ) : (
