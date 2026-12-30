@@ -10,7 +10,7 @@ import {
 import { useTracer } from '@/context/TracerContext'
 import { formatDateTime } from '@/lib/utils'
 export function HistoryPage() {
-  const { investigations, setHistory, active, setActive } = useTracer()
+  const { investigations, setHistory } = useTracer()
   const [q, setQ] = useState('')
   const items = investigations.filter((i) =>
     [i.title, ...i.messages.map((m) => m.content)]
@@ -26,11 +26,10 @@ export function HistoryPage() {
   function remove(i) {
     if (!confirm('Delete “' + i.title + '” from history?')) return
     setHistory((prev) => prev.filter((item) => item.id !== i.id))
-    if (active === i.id) setActive(null)
   }
   return (
     <div className="page">
-      <div className="wrap">
+      <div className="wrap library">
         <h1>History</h1>
         {!!investigations.length && (
           <input
@@ -43,16 +42,23 @@ export function HistoryPage() {
           />
         )}
         {!items.length && (
-          <p className="empty">
+          <p className="empty blank">
+            <MessageSquare size={26} />
             {investigations.length ? 'No matching investigations.' : 'No investigations yet.'}
           </p>
         )}
         {items.map((i) => (
           <div className="row" key={i.id}>
-            <MessageSquare size={18} />
-            <Link className="flex-1 min-w-0" to="/" onClick={() => setActive(i.id)}>
+            <span className="history-mark">
+              <MessageSquare size={18} />
+            </span>
+            <Link className="flex-1 min-w-0" to={'/?chat=' + i.id}>
               <h2 className="truncate font-semibold">{i.title}</h2>
-              <p className="text-muted-foreground">{formatDateTime(i.updated_at)}</p>
+              <p className="text-muted-foreground truncate">
+                {i.video_title
+                  ? i.video_title + ' · ' + formatDateTime(i.updated_at)
+                  : formatDateTime(i.updated_at)}
+              </p>
             </Link>
             <DropdownMenu>
               <DropdownMenuTrigger className="icon" aria-label={'Options for ' + i.title}>

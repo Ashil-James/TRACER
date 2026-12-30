@@ -1,7 +1,14 @@
 import React, { createContext, useContext, useState, useRef, useEffect, useCallback } from 'react'
-import { listVideos, listCameras, uploadVideo, deleteVideo } from '@/services/videosService'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import {
+  getVideoTracks,
+  listVideos,
+  listCameras,
+  uploadVideo,
+  deleteVideo,
+} from '@/services/videosService'
 import { listEvidence } from '@/services/evidenceService'
-import { matchEvents } from '@/lib/search'
+import { answerFor, matchEvents, canSearchTracks, trackMatches } from '@/lib/search'
 import { toast } from 'sonner'
 
 const Context = createContext(null)
@@ -28,7 +35,9 @@ export function TracerProvider({ children }) {
   const [videos, setVideos] = useState([])
   const [cameras, setCameras] = useState([])
   const [investigations, setHistory] = useState(saved)
-  const [active, setActive] = useState(null)
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const active = investigations.find((i) => i.id === params.get('chat'))?.id || null
   const [searching, setSearching] = useState(null)
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
@@ -39,12 +48,15 @@ export function TracerProvider({ children }) {
   useEffect(() => {
     for (const v of videos) {
       if (!previous.current.some((old) => old.video_id === v.video_id && pending(old))) continue
-      if (v.status === 'Completed') toast.success(v.title + ' is ready to search.')
+      if (v.status === 'Completed' && params.get('video') !== v.video_id)
+        toast.success(v.title + ' is ready.', {
+          action: { label: 'Ask a question', onClick: () => navigate('/?video=' + v.video_id) },
+        })
       if (v.status === 'Failed')
         toast.error('Could not process ' + v.title + '. Open Videos to try again.')
     }
     previous.current = videos
-  }, [videos])
+  }, [videos, params, navigate])
   useEffect(() => {
     try {
       localStorage.setItem(key, JSON.stringify(investigations))
@@ -115,7 +127,9 @@ export function TracerProvider({ children }) {
     setRetrying(false)
     setVideos((prev) => prev.filter((v) => v.video_id !== id))
   }
-  async function ask(query, camera) {
+  async function ask(query, camera, videoId) {
+    const video = videos.find((v) => v.video_id === videoId)
+    if (searching || (videoId && video?.status !== 'Completed')) return
     const id = active || 'inv_' + Date.now()
     const now = new Date().toISOString()
     const current = investigations.find((i) => i.id === id) || {
@@ -128,51 +142,35 @@ export function TracerProvider({ children }) {
       {
         ...current,
         camera_scope: camera,
+        video_id: videoId,
+        video_title: video?.title,
         updated_at: now,
         messages: [...current.messages, { role: 'user', content: query }],
       },
       ...prev.filter((i) => i.id !== id),
     ])
-    setActive(id)
+    if (!active) navigate('/?chat=' + id, { replace: true })
     setSearching(id)
     let answer
     try {
-      const hits = []
-      let offset = 0
-      while (hits.length < 13) {
-        const { data } = await listEvidence({ cameraId: camera, offset })
-        hits.push(...matchEvents(query, data, videos, camera))
-        if (data.length < 500) break
-        offset += data.length
+      if (canSearchTracks(query, video)) {
+        try {
+          const tracks = await getVideoTracks(videoId)
+          if (tracks.length) answer = answerFor(trackMatches(query, video, tracks), true)
+        } catch (err) {
+          if (err.status !== 409 && err.status !== 404) throw err
+        }
       }
-      answer = {
-        content:
-          hits.length > 12
-            ? 'First 12 matches'
-            : hits.length
-              ? hits.length + ' ' + (hits.length === 1 ? 'match' : 'matches')
-              : 'No matches. Try a different keyword or camera.',
-        results: hits
-          .slice(0, 12)
-          .map(
-            ({
-              event_id,
-              video_id,
-              timestamp_sec,
-              camera_name,
-              video_title,
-              event_type,
-              primary_class,
-            }) => ({
-              event_id,
-              video_id,
-              timestamp_sec,
-              camera_name,
-              video_title,
-              event_type,
-              primary_class,
-            }),
-          ),
+      if (!answer) {
+        const hits = []
+        let offset = 0
+        while (true) {
+          const { data } = await listEvidence({ videoId, cameraId: camera, offset })
+          hits.push(...matchEvents(query, data, videos, camera, videoId))
+          if (data.length < 500) break
+          offset += data.length
+        }
+        answer = answerFor(hits)
       }
     } catch {
       answer = { content: 'Search failed. Check your connection and try again.' }
@@ -199,7 +197,6 @@ export function TracerProvider({ children }) {
         investigations,
         setHistory,
         active,
-        setActive,
         searching,
         ask,
       }}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Link, NavLink, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom'
 import {
   History,
   Video,
@@ -8,9 +8,10 @@ import {
   X,
   LoaderCircle,
   CloudOff,
-  ScanSearch,
+  MessageSquare,
   PanelLeft,
 } from 'lucide-react'
+import { Aperture } from '@/components/shared/Aperture'
 import { useTracer, pending } from '@/context/TracerContext'
 
 export function Busy({ children }) {
@@ -31,7 +32,7 @@ export function VideoStatus({ video }) {
       </Busy>
     )
   return video.status === 'Completed' ? (
-    <span className="text-emerald-700">Ready</span>
+    <span className="ready">Ready</span>
   ) : (
     <span className="text-red-700">Processing failed</span>
   )
@@ -39,28 +40,29 @@ export function VideoStatus({ video }) {
 function Brand() {
   return (
     <span className="flex items-center gap-2.5 font-bold tracking-[-.05em] text-[23px]">
-      <span className="brand">
-        <ScanSearch size={22} />
-      </span>
+      <Aperture />
       Tracer
     </span>
   )
 }
 export function AppShell({ children }) {
-  const { loading, retrying, offline, refresh, setActive, investigations, videos, upload } =
+  const { loading, retrying, offline, refresh, active, investigations, videos, upload } =
     useTracer()
   const [open, setOpen] = useState(false)
   const [hidden, setHidden] = useState(false)
   const navigate = useNavigate()
-  const working = videos.filter(pending)
+  const { pathname, search } = useLocation()
+  const current = pathname === '/' ? new URLSearchParams(search).get('video') : null
+  const working = videos.filter((v) => pending(v) && v.video_id !== current)
+  const showUpload =
+    upload && pathname !== '/upload' && !(pathname === '/' && !videos.length && !search)
   function go(id) {
-    setActive(id)
-    navigate('/')
+    navigate(id ? '/?chat=' + id : '/', { state: { reset: true } })
     setOpen(false)
   }
   if (loading)
     return (
-      <main className="grid h-dvh place-content-center justify-items-center gap-6">
+      <main className="startup grid h-dvh place-content-center justify-items-center gap-6">
         <Brand />
         <Busy>Loading videos…</Busy>
       </main>
@@ -74,7 +76,7 @@ export function AppShell({ children }) {
           onClick={() => setOpen(false)}
         />
       )}
-      <aside
+      <aside data-open={open}
         className={'rail ' + (open ? 'flex' : 'hidden') + (hidden ? ' md:hidden' : ' md:flex')}
       >
         <div className="flex items-center justify-between px-2 mb-8">
@@ -103,22 +105,24 @@ export function AppShell({ children }) {
           History
         </NavLink>
         {investigations.length > 0 && (
-          <div className="mt-7 overflow-y-auto">
-            <h2 className="px-3 text-xs text-muted-foreground mb-2">Recent</h2>
+          <div className="mt-5 border-t pt-6 overflow-y-auto">
+            <h2 className="px-3 text-[13px] font-medium text-muted-foreground mb-2">Recent</h2>
             {investigations.slice(0, 6).map((i) => (
               <button
                 key={i.id}
                 onClick={() => go(i.id)}
-                className="w-full text-left truncate text-sm p-3 rounded-xl hover:bg-white"
+                className="recent"
+                aria-current={active === i.id ? 'page' : undefined}
                 title={i.title}
               >
-                {i.title}
+                <MessageSquare size={15} />
+                <span className="truncate">{i.title}</span>
               </button>
             ))}
           </div>
         )}
       </aside>
-      <main className="relative flex flex-1 min-w-0 flex-col bg-white">
+      <main className="workspace relative flex flex-1 min-w-0 flex-col">
         <div className="flex md:hidden items-center gap-4 border-b px-4 py-3">
           <button aria-label="Menu" onClick={() => setOpen(true)}>
             <Menu size={21} />
@@ -127,14 +131,14 @@ export function AppShell({ children }) {
         </div>
         {hidden && (
           <button
-            className="hidden md:block absolute top-5 left-4 icon"
+            className="hidden md:block absolute z-10 top-3 left-2 icon"
             aria-label="Show sidebar"
             onClick={() => setHidden(false)}
           >
             <PanelLeft size={18} />
           </button>
         )}
-        {(offline || upload || working.length > 0) && (
+        {(offline || showUpload || working.length > 0) && (
           <div className="notice" role="status">
             {offline ? (
               <>
@@ -147,7 +151,7 @@ export function AppShell({ children }) {
             ) : (
               <Link to="/videos">
                 <Busy>
-                  {upload
+                  {showUpload
                     ? upload.progress === 100
                       ? 'Saving video…'
                       : 'Uploading ' + upload.progress + '%'

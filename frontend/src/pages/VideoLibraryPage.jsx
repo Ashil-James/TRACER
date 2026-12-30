@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Film, Upload, Trash2, LoaderCircle } from 'lucide-react'
+import { Film, MessageCircle, Upload, Trash2, LoaderCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { VideoStatus } from '@/components/layout/AppShell'
@@ -23,7 +23,7 @@ export function VideoLibraryPage() {
   }
   return (
     <div className="page">
-      <div className="wrap">
+      <div className="wrap library">
         <div className="flex items-center justify-between mb-8">
           <h1 className="!mb-0">Videos</h1>
           <Button asChild>
@@ -34,32 +34,40 @@ export function VideoLibraryPage() {
           </Button>
         </div>
         {!videos.length && (
-          <p className="empty">{offline ? 'Couldn’t load videos.' : 'No videos yet.'}</p>
+          <p className="empty blank">
+            <Film size={26} />
+            {offline ? 'Couldn’t load videos.' : 'No videos yet.'}
+          </p>
         )}
         {videos.map((v) => (
           <div key={v.video_id} className="row">
-            <Link
-              to={'/videos/' + v.video_id}
-              className="flex flex-wrap items-center min-w-0 flex-1 gap-3"
-            >
+            <Link to={'/videos/' + v.video_id} className="video-entry">
               {v.thumbnail_url ? (
-                <img
-                  className="hidden sm:block object-cover w-24 aspect-video rounded-lg"
-                  src={v.thumbnail_url}
-                  alt=""
-                />
+                <img className="still" src={v.thumbnail_url} alt="" />
               ) : (
-                <Film className="hidden sm:block" />
+                <span className="still">
+                  <Film size={20} />
+                </span>
               )}
-              <div className="flex-1 min-w-[55%] max-w-full overflow-hidden">
+              <div className="min-w-0 flex-1">
                 <h2 className="truncate font-semibold">{v.title || v.filename}</h2>
                 <p className="text-muted-foreground truncate">
                   {v.camera_name} · {formatDuration(v.duration_sec)} ·{' '}
                   {formatShortDate(v.uploaded_at)}
                 </p>
               </div>
-              <VideoStatus video={v} />
+              <span className="video-state">
+                <VideoStatus video={v} />
+              </span>
             </Link>
+            {v.status === 'Completed' && (
+              <Button asChild variant="secondary" size="sm">
+                <Link to={'/?video=' + v.video_id} aria-label={'Ask a question about ' + v.title}>
+                  <MessageCircle /> <span className="hidden sm:inline">Ask a question</span>
+                  <span className="sm:hidden">Ask</span>
+                </Link>
+              </Button>
+            )}
             {!pending(v) && (
               <button
                 disabled={!!deleting}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Link, useParams, useSearchParams, Navigate } from 'react-router-dom'
-import { ChevronLeft } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { MessageCircle, ChevronLeft } from 'lucide-react'
 import { toast } from 'sonner'
 import { useTracer, pending } from '@/context/TracerContext'
 import { Busy, VideoStatus } from '@/components/layout/AppShell'
@@ -67,10 +68,23 @@ export function VideoPlayerPage() {
     return <Navigate replace to={'/videos/' + source.video_id + '?t=' + source.timestamp_sec} />
   return (
     <div className="page">
-      <div className="wrap">
-        <Link className="inline-flex items-center text-sm mb-6 text-muted-foreground" to="/videos">
-          <ChevronLeft size={16} /> Videos
-        </Link>
+      <div className="wrap player">
+        <div className="flex items-center justify-between gap-2 mb-6">
+          <Link
+            className="inline-flex items-center text-sm text-muted-foreground"
+            to={params.has('chat') ? '/?chat=' + params.get('chat') : '/videos'}
+          >
+            <ChevronLeft size={16} /> {params.has('chat') ? 'Back to chat' : 'Videos'}
+          </Link>
+          {video?.status === 'Completed' && (
+            <Button asChild variant="secondary">
+              <Link to={'/?video=' + videoId}>
+                <MessageCircle />
+                Ask a question
+              </Link>
+            </Button>
+          )}
+        </div>
         {!video ? (
           <p>Video unavailable.</p>
         ) : (
@@ -79,7 +93,7 @@ export function VideoPlayerPage() {
             <p className="text-sm text-muted-foreground mb-6">
               {video.camera_name} · {formatDateTime(video.recorded_at || video.uploaded_at)}
             </p>
-            <div className="relative rounded-2xl bg-black overflow-hidden text-white">
+            <div className="screen relative rounded-2xl bg-black overflow-hidden text-white">
               {video.video_url && !failed ? (
                 <>
                   <video
@@ -109,7 +123,7 @@ export function VideoPlayerPage() {
                 <p className="empty !text-white">Playback unavailable.</p>
               )}
             </div>
-            <div className="flex gap-4 flex-wrap items-center justify-between my-5 text-sm">
+            <div className="player-detail flex gap-4 flex-wrap items-center justify-between my-5 text-sm">
               {video.track_counts && video.status === 'Completed' ? (
                 <>
                   <span>{trackSummary(video.track_counts)}</span>
