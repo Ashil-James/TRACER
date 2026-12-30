@@ -4,6 +4,7 @@ import { ArrowUp, Upload, Video, ChevronDown, Play, Users, Clock3, SquarePen } f
 import { useTracer, pending } from '@/context/TracerContext'
 import { Moments, ChatPlayer } from '@/components/shared/Moment'
 import { sourceFor } from '@/lib/moments'
+import { PageMark } from '@/components/shared/Library'
 import { UploadForm } from '@/pages/VideoUploadPage'
 import { formatDuration } from '@/lib/utils'
 
@@ -174,17 +175,7 @@ export function InvestigationChatPage() {
         <div className="text-center">
           <div className="panorama" aria-hidden="true" />
           <div className={'hero-mark' + (waiting ? ' processing' : '')}>
-            {waiting ? (
-              <Aperture size={62} />
-            ) : (
-              <span className="film-mark" aria-hidden="true">
-                <i />
-                <i />
-                <i>
-                  <Play fill="currentColor" size={26} />
-                </i>
-              </span>
-            )}
+            {waiting ? <Aperture size={62} /> : <PageMark />}
           </div>
           <h1 key={blocked ? 'pending' : 'ready'}>
             {firstUpload ? (

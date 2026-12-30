@@ -1,59 +1,78 @@
-import React, { useState } from 'react'
+import React from 'react'
 import { Link } from 'react-router-dom'
-import { Film, MessageCircle, Upload, Trash2, LoaderCircle } from 'lucide-react'
-import { toast } from 'sonner'
+import { Film, MessageCircle, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { VideoStatus } from '@/components/layout/AppShell'
+import { Library, RowActions, WelcomePage } from '@/components/shared/Library'
 import { useTracer, pending } from '@/context/TracerContext'
 import { formatDuration, formatShortDate } from '@/lib/utils'
 
+function UploadLink() {
+  return (
+    <Button asChild>
+      <Link to="/upload">
+        <Plus />
+        Upload video
+      </Link>
+    </Button>
+  )
+}
+
 export function VideoLibraryPage() {
   const { videos, offline, removeVideo } = useTracer()
-  const [deleting, setDeleting] = useState(null)
-  async function remove(v) {
-    if (!confirm('Delete “' + v.title + '” and its search results? This cannot be undone.')) return
-    setDeleting(v.video_id)
-    try {
-      await removeVideo(v.video_id)
-    } catch {
-      toast.error('Could not delete this video. Try again.')
-    } finally {
-      setDeleting(null)
-    }
-  }
+  if (!videos.length)
+    return (
+      <WelcomePage
+        heading={
+          offline ? (
+            <>
+              Videos <em>unavailable</em>
+            </>
+          ) : (
+            <>
+              No videos <em>yet</em>
+            </>
+          )
+        }
+      >
+        {!offline && <UploadLink />}
+      </WelcomePage>
+    )
   return (
-    <div className="page">
-      <div className="wrap library">
-        <div className="flex items-center justify-between mb-8">
-          <h1 className="!mb-0">Videos</h1>
-          <Button asChild>
-            <Link to="/upload">
-              <Upload />
-              Upload video
-            </Link>
-          </Button>
-        </div>
-        {!videos.length && (
-          <p className="empty blank">
-            <Film size={26} />
-            {offline ? 'Couldn’t load videos.' : 'No videos yet.'}
-          </p>
-        )}
-        {videos.map((v) => (
-          <div key={v.video_id} className="row">
-            <Link to={'/videos/' + v.video_id} className="video-entry">
-              {v.thumbnail_url ? (
-                <img className="still" src={v.thumbnail_url} alt="" />
-              ) : (
-                <span className="still">
-                  <Film size={20} />
-                </span>
-              )}
-              <div className="min-w-0 flex-1">
-                <h2 className="truncate font-semibold">{v.title || v.filename}</h2>
-                <p className="text-muted-foreground truncate">
-                  {v.camera_name} · {formatDuration(v.duration_sec)} ·{' '}
-                  {formatShortDate(v.uploaded_at)}
+    <Library
+      heading={
+        <>
+          Your <em>videos</em>
+        </>
+      }
+      tools={<UploadLink />}
+    >
+      {videos.map((v) => {
+        const title = v.title || v.filename
+        return (
+          <article className="row recording" key={v.video_id}>
+            <Link to={'/videos/' + v.video_id} className="library-entry" title={title}>
+              <span className="still">
+                <Film size={21} />
+                {v.thumbnail_url && (
+                  <img
+                    src={v.thumbnail_url}
+                    loading="lazy"
+                    alt=""
+                    onError={(e) => (e.currentTarget.hidden = true)}
+                  />
+                )}
+                {v.duration_sec > 0 && <span>{formatDuration(v.duration_sec)}</span>}
+              </span>
+              <div className="entry-copy">
+                <h2>{title}</h2>
+                <p>
+                  {v.duration_sec > 0 && (
+                    <span className="compact-duration">{formatDuration(v.duration_sec)} · </span>
+                  )}
+                  {[v.camera_name, v.uploaded_at && formatShortDate(v.uploaded_at)]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               </div>
               <span className="video-state">
@@ -62,29 +81,20 @@ export function VideoLibraryPage() {
             </Link>
             {v.status === 'Completed' && (
               <Button asChild variant="secondary" size="sm">
-                <Link to={'/?video=' + v.video_id} aria-label={'Ask a question about ' + v.title}>
-                  <MessageCircle /> <span className="hidden sm:inline">Ask a question</span>
-                  <span className="sm:hidden">Ask</span>
+                <Link
+                  className="ask-video"
+                  to={'/?video=' + v.video_id}
+                  aria-label={'Ask a question about ' + title}
+                >
+                  <MessageCircle />
+                  Ask<span> a question</span>
                 </Link>
               </Button>
             )}
-            {!pending(v) && (
-              <button
-                disabled={!!deleting}
-                className="icon"
-                aria-label={'Delete ' + v.title}
-                onClick={() => remove(v)}
-              >
-                {deleting === v.video_id ? (
-                  <LoaderCircle className="animate-spin" size={17} />
-                ) : (
-                  <Trash2 size={17} />
-                )}
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
+            {!pending(v) && <RowActions title={title} onDelete={() => removeVideo(v.video_id)} />}
+          </article>
+        )
+      })}
+    </Library>
   )
 }

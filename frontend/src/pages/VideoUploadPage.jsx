@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { UploadCloud, FileVideo, X } from 'lucide-react'
+import { WelcomePage } from '@/components/shared/Library'
+import { Upload, FileVideo, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTracer } from '@/context/TracerContext'
 import { formatFileSize } from '@/lib/utils'
@@ -38,16 +39,22 @@ function FilePreview({ file }) {
 
 export function VideoUploadPage() {
   return (
-    <div className="page">
-      <div className="wrap max-w-xl upload-panel">
-        <h1>Upload video</h1>
-        <UploadForm />
+    <WelcomePage
+      icon={Upload}
+      heading={
+        <>
+          Upload <em>a video</em>
+        </>
+      }
+    >
+      <div className="upload-panel first-upload text-left">
+        <UploadForm standalone />
       </div>
-    </div>
+    </WelcomePage>
   )
 }
 
-export function UploadForm() {
+export function UploadForm({ standalone = false }) {
   const { cameras, upload, addVideo, offline } = useTracer()
   const [file, setFile] = useState(null)
   const [error, setError] = useState('')
@@ -117,11 +124,12 @@ export function UploadForm() {
             }}
             onClick={() => input.current.click()}
           >
-            <span className="upload-mark">
-              <UploadCloud size={30} strokeWidth={1.7} />
+            <strong>
+              {drag ? 'Drop to select' : standalone ? 'Choose video' : 'Upload video'}
+            </strong>
+            <span className="text-muted-foreground text-sm">
+              {standalone ? 'Or drop an MP4 here' : 'Choose an MP4 or drop it here'}
             </span>
-            <strong>{drag ? 'Drop to select' : 'Upload video'}</strong>
-            <span className="text-muted-foreground text-sm">Choose an MP4 or drop it here</span>
           </button>
         </>
       ) : (
@@ -132,7 +140,12 @@ export function UploadForm() {
               <p className="truncate">{file.name}</p>
               <small>{formatFileSize(file.size)}</small>
             </div>
-            <button type="button" aria-label="Remove file" onClick={() => setFile(null)}>
+            <button
+              className="icon"
+              type="button"
+              aria-label="Remove file"
+              onClick={() => setFile(null)}
+            >
               <X size={17} />
             </button>
           </div>
