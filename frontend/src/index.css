@@ -1,3 +1,4 @@
+@import '@fontsource-variable/dm-sans';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -37,135 +38,188 @@
   }
 
   body {
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background-color: #f4f4f8;
-    color: hsl(var(--foreground));
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+    @apply font-sans antialiased;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  summary:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  label:has(select:focus-visible) {
+    outline: 2px solid #9273e8;
+    outline-offset: 3px;
+  }
+  h1 {
+    font-weight: 600;
+    letter-spacing: -0.045em;
+    font-size: clamp(26px, 3vw, 32px);
+    line-height: 1.18;
+    margin-bottom: 32px;
   }
 }
-
-/* Glossy 3D lavender orb centerpiece adapted from minimal AI workspace layout */
-.tracer-orb-wrap {
+.rail {
+  @apply fixed inset-y-0 left-0 z-30 md:static flex-col shrink-0 w-[246px] px-4 py-6 border-r;
+  background: #f8f8fc;
+  color: #232331;
+}
+.brand {
+  @apply grid place-items-center rounded-[10px] text-white w-8 h-8;
+  background: linear-gradient(135deg, #ad97fa, #7150d1);
+  box-shadow: 0 2px 5px #6436db24;
+}
+.icon {
+  @apply text-muted-foreground hover:bg-black/5 rounded-lg p-2;
+}
+.navitem {
+  @apply flex items-center gap-3 px-3.5 h-11 shrink-0 mb-1 rounded-xl text-[15px] font-medium hover:bg-black/5;
+  text-decoration: none;
+  color: #525265;
+}
+.navitem svg {
+  width: 19px;
+  stroke-width: 1.75;
+}
+.navitem.active {
+  background: #eeecf8;
+  color: #6141bf;
+}
+.navitem.new {
+  @apply mb-4;
+  background: #ebe6ff;
+  color: #583bae;
+}
+.navitem.new:hover {
+  background: #e3dcff;
+}
+.notice {
+  @apply flex items-center justify-center gap-2 text-sm py-3 px-12 text-center break-all text-[#61557d] bg-[#f9f8fe];
+}
+.chat {
+  @apply flex flex-col flex-1 min-h-0 overflow-y-auto;
+}
+.welcome {
+  justify-content: safe center;
+  padding: 40px 0 max(40px, 10vh);
+  background: radial-gradient(ellipse 48% 35% at 50% 49%, #f8f6ff, transparent);
+}
+.welcome h1 {
+  font-size: clamp(28px, 3.4vw, 42px);
+  font-weight: 550;
+  letter-spacing: -0.052em;
+  margin: 24px auto 32px;
+  padding: 0 18px;
+  text-wrap: balance;
+}
+.frames {
+  width: 108px;
+  height: 84px;
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  margin: auto;
 }
-
-.tracer-orb-halo {
+.frames i {
   position: absolute;
-  width: 112px;
-  height: 112px;
-  border-radius: 9999px;
-  background: radial-gradient(
-    circle at 42% 40%,
-    rgba(165, 144, 240, 0.32) 0%,
-    rgba(122, 162, 247, 0.16) 46%,
-    rgba(255, 255, 255, 0) 76%
-  );
-  filter: blur(12px);
-  pointer-events: none;
+  inset: 14px 15px 10px;
+  border-radius: 16px;
+  transform: translate(-10px, -6px) rotate(-15deg);
+  background: linear-gradient(125deg, #c8b9ff, #e5e1ff);
+  border: 1px solid #ffffff9c;
+  box-shadow: 0 5px 14px #6852b41c;
 }
-
-.tracer-orb {
-  position: relative;
-  width: 82px;
-  height: 82px;
-  border-radius: 9999px;
-  background:
-    radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.92) 0%, rgba(238, 232, 255, 0.52) 24%, transparent 50%),
-    radial-gradient(circle at 72% 74%, rgba(118, 91, 224, 0.72) 0%, rgba(154, 134, 244, 0.44) 36%, transparent 66%),
-    radial-gradient(circle at 50% 50%, #e5ddff 0%, #c8b8fa 52%, #a28df2 84%, #8d74ea 100%);
+.frames i:nth-child(2) {
+  transform: translate(9px, -3px) rotate(12deg);
+  background: linear-gradient(120deg, #d8caff, #9f94fa);
+}
+.frames i:last-child {
+  @apply grid place-items-center text-white pl-1;
+  transform: translateY(6px);
+  background: linear-gradient(145deg, #daccffeb, #a78bfaee 48%, #7756de);
   box-shadow:
-    inset -6px -10px 18px rgba(102, 74, 206, 0.34),
-    inset 6px 8px 16px rgba(255, 255, 255, 0.85),
-    inset 0 0 0 1.5px rgba(255, 255, 255, 0.6),
-    0 18px 34px -10px rgba(126, 102, 232, 0.42),
-    0 6px 14px -4px rgba(122, 162, 247, 0.28);
-  animation: orb-float 6s ease-in-out infinite;
+    inset 0 2px 3px #ffffff80,
+    inset 0 -3px 6px #593ba83d,
+    0 10px 20px -5px #8156de4d;
 }
-
-.tracer-orb::before {
-  content: '';
-  position: absolute;
-  inset: 7px;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.48);
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.38) 0%, rgba(182, 164, 248, 0.08) 52%, rgba(110, 145, 240, 0.22) 100%);
-  pointer-events: none;
+.conversation {
+  width: min(710px, calc(100% - 64px));
 }
-
-.tracer-orb::after {
-  content: '';
-  position: absolute;
-  top: 14px;
-  left: 16px;
-  width: 24px;
-  height: 16px;
-  border-radius: 9999px;
-  transform: rotate(-28deg);
-  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 76%);
-  pointer-events: none;
-}
-
-.tracer-send-orb {
-  background:
-    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.78) 0%, rgba(215, 204, 255, 0.22) 45%, transparent 72%),
-    linear-gradient(145deg, #c1b1fb 0%, #8f74ea 58%, #7759dc 100%);
+.composer {
+  background: white;
+  border: 1px solid #dfdcea;
+  border-radius: 24px;
+  padding: 20px 16px 14px 20px;
   box-shadow:
-    0 4px 14px rgba(124, 98, 232, 0.38),
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.72),
-    inset 0 -2px 4px rgba(82, 54, 178, 0.3);
+    0 8px 32px #47307f0c,
+    0 2px 5px #311b6606;
 }
-
-.tracer-send-orb:hover:not(:disabled) {
-  filter: brightness(1.04);
+.composer:focus-within {
+  border-color: #bcaaf7;
   box-shadow:
-    0 6px 18px rgba(124, 98, 232, 0.48),
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.8),
-    inset 0 -2px 4px rgba(82, 54, 178, 0.35);
+    0 8px 32px #6541ab12,
+    0 0 0 3px #f3efff;
 }
-
-.tracer-send-orb:disabled {
-  background: linear-gradient(145deg, #e7e4f2 0%, #dcd8ec 100%);
-  box-shadow: none;
+textarea {
+  @apply block w-full outline-none resize-none mb-4 text-[17px];
+  letter-spacing: -0.015em;
 }
-
-/* Subtle CCTV scanline overlay for recorded video frames */
-.cctv-scanlines {
-  background-image: repeating-linear-gradient(
-    0deg,
-    rgba(255, 255, 255, 0.03) 0px,
-    rgba(255, 255, 255, 0.03) 1px,
-    transparent 1px,
-    transparent 3px
-  );
+textarea::placeholder {
+  color: #858399;
 }
-
-/* Thin, quiet scrollbars */
-.thin-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+.attach {
+  @apply inline-flex items-center shrink-0 gap-2 rounded-full px-3.5 h-9 text-sm font-medium border hover:bg-secondary;
+  text-decoration: none;
+  color: #4a495d;
 }
-
-.thin-scroll::-webkit-scrollbar-track {
-  background: transparent;
+.send {
+  @apply ml-auto grid place-items-center h-10 w-10 shrink-0 rounded-full text-white;
+  background: #7959d9;
 }
-
-.thin-scroll::-webkit-scrollbar-thumb {
-  background: rgba(130, 126, 155, 0.22);
-  border-radius: 9999px;
+.send:disabled {
+  background: #b39af5;
 }
-
-.thin-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(130, 126, 155, 0.38);
+.page {
+  @apply flex-1 overflow-auto px-5 sm:px-12;
 }
-
-/* Subtle ambient background framing the light app shell */
-.app-canvas-bg {
-  background:
-    radial-gradient(circle at 8% 12%, rgba(206, 194, 252, 0.28) 0%, transparent 42%),
-    radial-gradient(circle at 92% 88%, rgba(196, 214, 255, 0.28) 0%, transparent 44%),
-    linear-gradient(180deg, #f3f2f8 0%, #f5f5fa 100%);
+.wrap {
+  @apply mx-auto py-10 md:py-16;
+  width: min(100%, 900px);
+}
+.row {
+  @apply flex items-center gap-4 py-4 border-b text-sm hover:bg-[#faf9fd];
+}
+.empty {
+  @apply text-center py-16 text-muted-foreground;
+}
+.drop {
+  @apply flex flex-col gap-1 w-full rounded-2xl border-dashed border-2 border-[#d8cff5] hover:border-[#a38adc] items-center justify-center py-20;
+}
+.field {
+  @apply block mt-4 text-sm font-medium;
+}
+.field input,
+.field select,
+input[type='search'] {
+  @apply block mt-2 w-full border bg-white text-base font-normal rounded-xl py-2.5 px-3;
+}
+summary {
+  @apply cursor-pointer text-sm font-medium py-2;
+}
+@media (max-width: 639px) {
+  .conversation {
+    width: 100%;
+  }
+  .welcome h1 {
+    max-width: 360px;
+  }
+  .composer {
+    padding: 16px 12px;
+  }
+  .attach {
+    font-size: 13px;
+    padding: 0 10px;
+  }
+  .notice {
+    padding: 10px;
+  }
+  .row {
+    gap: 10px;
+  }
 }
