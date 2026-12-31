@@ -28,11 +28,17 @@ def queue_reprocessing(video_id: str) -> Optional[Dict[str, Any]]:
         ).fetchone()
 
 
+def record_coverage(job_id, report):
+    from psycopg.types.json import Jsonb
+    with db_transaction() as conn:
+        conn.execute("UPDATE processing_jobs SET coverage=%s WHERE job_id=%s", (Jsonb(report), job_id))
+
+
 def get_latest_job_by_video_id(video_id: str) -> Optional[Dict[str, Any]]:
     sql = """
         SELECT
             job_id::text, video_id::text, camera_id, session_id::text,
-            status, progress, frames_total, frames_read, frames_selected,
+            status, progress, coverage, frames_total, frames_read, frames_selected,
             frames_skipped, events_detected, error_message, tc.track_counts,
             created_at, started_at, completed_at, updated_at
         FROM processing_jobs
@@ -49,7 +55,7 @@ def get_job_by_id(job_id: str) -> Optional[Dict[str, Any]]:
     sql = """
         SELECT
             job_id::text, video_id::text, camera_id, session_id::text,
-            status, progress, frames_total, frames_read, frames_selected,
+            status, progress, coverage, frames_total, frames_read, frames_selected,
             frames_skipped, events_detected, error_message,
             created_at, started_at, completed_at, updated_at
         FROM processing_jobs

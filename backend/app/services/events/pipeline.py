@@ -40,6 +40,7 @@ from app.services.video.clip_buffer import (
     write_event_clip,
     write_snapshot_jpeg,
 )
+from app.services.video.coverage import coverage_report, clip_coverage
 from app.services.video.motion import MotionFilter
 from app.services.video.sampling import InferenceSchedule, VideoClock
 
@@ -155,7 +156,10 @@ class VideoProcessingPipeline:
             if crop_path is not None:
                 write_snapshot_jpeg(evt.photo.crop(evt.best_frame_bgr), crop_path,
                                     jpeg_quality=self.settings.jpeg_quality)
+            clip_start, clip_end, truncated = clip_coverage(evt)
             inserted = events_repo.insert_event(
+                clip_start_sec=clip_start, clip_end_sec=clip_end, clip_truncated=truncated,
+                segment_id=evt.local_track_id,
                 camera_id=camera_id,
                 session_id=session_id,
                 local_track_id=evt.local_track_id,
@@ -303,9 +307,10 @@ class VideoProcessingPipeline:
             )
 
             def save_track(track):
-                key = tracker.recovery.identity(track.track_id)
-                tracks_repo.insert_track(session_id, key, track.primary_class, track.samples)
-                evidence.record(key, track)
+                key = track.track_id
+                evidence.record(key, track, temporal=True)
+                tracks_repo.insert_track(session_id, key, track.primary_class, track.samples,
+                                         track.observations, evidence.views.get(key, []))
 
             rule_engine = EventRuleEngine(
                 session_id=session_id,
@@ -376,7 +381,6 @@ class VideoProcessingPipeline:
                     frames_skipped += 1
 
                 for ready_evt in rule_engine.pop_ready_events(timestamp_sec):
-                    ready_evt.local_track_id = tracker.recovery.identity(ready_evt.local_track_id)
                     self._persist_event(
                         evt=ready_evt,
                         camera_id=camera_id,
@@ -398,9 +402,15 @@ class VideoProcessingPipeline:
                         events_detected=events_detected,
                     )
 
+            report = coverage_report(total_expected, float(video_row.get("duration_sec") or 0),
+                                     frames_read, last_timestamp_sec, fps)
+            jobs_repo.record_coverage(job_id, report)
+            if report["status"] == "incomplete":
+                raise RuntimeError(f"Incomplete video: decoded {frames_read}/{total_expected} frames "
+                                   f"({report['coverage_percent']}% coverage).")
+
             # End-of-video flush of all active events & general activity tracks
             for final_evt in rule_engine.finalize_all(last_timestamp_sec):
-                final_evt.local_track_id = tracker.recovery.identity(final_evt.local_track_id)
                 self._persist_event(
                     evt=final_evt,
                     camera_id=camera_id,
@@ -410,7 +420,10 @@ class VideoProcessingPipeline:
                 )
                 events_detected += 1
 
-            tracks_repo.finalize_ids(session_id, tracker.edge_returns.links(tracker.recovery.identity), evidence)
+            evidence.intervals = tracker.relationships.intervals
+            evidence.decisions = tracker.recovery.decisions
+            edge_links = tracker.edge_returns.links(tracker.recovery.identity)
+            tracks_repo.finalize_ids(session_id, edge_links, evidence)
             evidence_committed = True
             jobs_repo.mark_job_completed(
                 job_id,

@@ -137,7 +137,7 @@ def verify_readable_image(image_path: Path) -> bool:
 
 
 def verify_playable_clip(clip_path: Path) -> int:
-    """Verify the generated MP4 exists, is non-empty, and OpenCV can read at least 1 frame."""
+    """Count actually decodable frames rather than trusting the container header."""
     if not clip_path.exists() or clip_path.stat().st_size == 0:
         raise RuntimeError(f"Generated clip missing or empty: {clip_path}")
 
@@ -149,8 +149,10 @@ def verify_playable_clip(clip_path: Path) -> int:
         ok, frame = cap.read()
         if not ok or frame is None or frame.size == 0:
             raise RuntimeError(f"Generated clip has no decodable frames: {clip_path}")
-        reported_count = int(round(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
-        return max(1, reported_count)
+        count = 1
+        while cap.grab():
+            count += 1
+        return count
     finally:
         cap.release()
 
@@ -172,13 +174,19 @@ def write_snapshot_jpeg(
     return out_path
 
 
+def _verify_count(path, expected):
+    if verify_playable_clip(path) != expected:
+        raise RuntimeError("Encoded clip frame count does not match its source")
+
+
 def _decode_buffered_frames(frames: Iterable[BufferedFrame]) -> List[np.ndarray]:
     decoded: List[np.ndarray] = []
     for item in frames:
         arr = np.frombuffer(item.jpeg_bytes, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is not None and img.size > 0:
-            decoded.append(img)
+        if img is None or not img.size:
+            raise RuntimeError(f"Corrupt buffered frame {item.frame_idx}")
+        decoded.append(img)
     return decoded
 
 
@@ -240,7 +248,7 @@ def _write_with_ffmpeg(
         err_msg = stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"FFmpeg clip encoding failed (exit {proc.returncode}): {err_msg[-500:]}")
 
-    verify_playable_clip(out_path)
+    _verify_count(out_path, len(frames_bgr))
     actual_duration = round(len(frames_bgr) / fps, 3)
     return ClipWriteResult(
         path=out_path,
@@ -275,7 +283,7 @@ def _write_with_opencv(
             writer.release()
 
         try:
-            verify_playable_clip(out_path)
+            _verify_count(out_path, len(frames_bgr))
             actual_duration = round(len(frames_bgr) / fps, 3)
             return ClipWriteResult(
                 path=out_path,

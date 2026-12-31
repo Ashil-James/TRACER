@@ -47,3 +47,26 @@ def assess(frame, subject, tracks, seconds):
              - .45*overlap - .18*clipped - (0 if subject.is_strong else 2))
     dx, dy = max(2, round(w*.08)), max(2, round(h*.08))
     return Photo(float(score), (max(0,x-dx), max(0,y-dy), min(width,r+dx), min(height,b+dy)), seconds)
+
+
+def retain_view(views, photo, frame_idx, frame):
+    """Bound active-track memory and prefer sharp, distinct, time-separated views."""
+    crop = photo.crop(frame)
+    if max(crop.shape[:2]) > 640:
+        scale = 640 / max(crop.shape[:2])
+        crop = cv2.resize(crop, (max(1, round(crop.shape[1]*scale)),
+                                 max(1, round(crop.shape[0]*scale))), interpolation=cv2.INTER_AREA)
+    signature = cv2.resize(crop, (8, 8), interpolation=cv2.INTER_AREA).astype(np.float32)
+    if len(views) >= 2 and photo.seconds - views[-1][0].seconds < .5:
+        if photo.score <= views[-1][0].score:
+            return
+        views.pop()
+    views.append((photo, frame_idx, crop.copy(), signature))
+    if len(views) > 5:
+        def utility(j):
+            current, _, _, appearance = views[j]
+            neighbors = (views[j-1], views[j+1])
+            gap = min(abs(current.seconds-v[0].seconds) for v in neighbors)
+            change = min(np.mean(np.abs(appearance-v[3])) for v in neighbors)
+            return gap * (1 + max(0, current.score) + change/64)
+        views.pop(min(range(1, len(views)-1), key=utility))

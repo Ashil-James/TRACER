@@ -96,6 +96,7 @@ def _row_to_video_detail(row: dict) -> VideoDetailResponse:
         frames_selected=int(row.get("frames_selected") or 0),
         frames_skipped=int(row.get("frames_skipped") or 0),
         events_detected=int(row.get("events_detected") or 0),
+        coverage=row.get("coverage"),
         track_counts=_track_counts(row),
         error_message=row.get("error_message"),
         recorded_at=row.get("recorded_at"),
@@ -310,6 +311,7 @@ def get_video_status(video_id: str) -> VideoStatusResponse:
         frames_selected=int(job["frames_selected"]),
         frames_skipped=int(job["frames_skipped"]),
         events_detected=int(job["events_detected"]),
+        coverage=job.get("coverage"),
         track_counts=_track_counts(job),
         error_message=job.get("error_message"),
         started_at=job.get("started_at"),
@@ -330,6 +332,25 @@ def reprocess_video(video_id: str, request: Request) -> VideoStatusResponse:
     return VideoStatusResponse(**job)
 
 
+@router.get("/{video_id}/tracklets")
+def get_tracklets(video_id: str, exclude_link: list[int] = Query(default=[])):
+    """Preview identity splits by excluding incoming links to selected segments."""
+    job = jobs_repo.get_latest_job_by_video_id(_validate_uuid(video_id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Video or processing job not found.")
+    if job["status"] != "completed" or not job.get("session_id"):
+        raise HTTPException(status_code=409, detail="No completed index.")
+    rows = tracks_repo.list_segments(job["session_id"])
+    if set(exclude_link) - {r["segment_id"] for r in rows}:
+        raise HTTPException(status_code=422, detail="Unknown segment.")
+    preview = tracks_repo.replay_segments(rows, set(exclude_link))
+    for row in rows:
+        row["preview_id"] = preview[row["segment_id"]]
+        for view in row["keyframes"]:
+            view["crop_url"] = build_media_url(view.pop("crop_path"), "snapshots", require_exists=True)
+    return {"session_id": job["session_id"], "segments": rows}
+
+
 @router.get("/{video_id}/tracks", response_model=List[ObjectTrackResponse])
 def get_video_tracks(video_id: str) -> list[dict]:
     """Confirmed tracks for the latest job, with time and source-pixel XYXY samples."""
@@ -340,6 +361,10 @@ def get_video_tracks(video_id: str) -> list[dict]:
         raise HTTPException(status_code=409, detail="This video has no completed track index.")
     tracks = tracks_repo.list_tracks(job["session_id"])
     for track in tracks:
+        track["keyframes"] = track.get("keyframes") or []
+        track["relationships"] = track.get("relationships") or []
+        for view in track["keyframes"]:
+            view["crop_url"] = build_media_url(view.pop("crop_path"), "snapshots", require_exists=True)
         track["best_crop_url"] = build_media_url(
             track.pop("best_crop_path", None), "snapshots", require_exists=True
         )

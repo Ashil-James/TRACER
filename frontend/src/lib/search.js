@@ -86,25 +86,30 @@ export function trackMatches(query, video, tracks) {
   const classOnly = tracks.some((t) => matches(terms, t.class_name)) ||
     ['bag', 'backpack', 'handbag', 'suitcase', 'laptop', 'bottle', 'cell phone']
       .some((name) => matches(terms, name))
-  return tracks
-    .filter((t) => {
-      if (classOnly) return matches(terms, t.class_name)
-      const items = t.carried_items || []
-      return matches(terms, [
-        t.class_name, t.vlm_caption, ...(items.length ? ['carrying', ...items] : []),
-      ].join(' '))
-    })
-    .map((t) => ({
+  return tracks.flatMap((t) => {
+    const description = [t.class_name, t.vlm_caption].join(' ')
+    const baseMatch = matches(terms, classOnly ? t.class_name : description)
+    const intervals = t.relationships || []
+    const interval = !classOnly && !baseMatch && intervals.find((r) =>
+      r.relation === 'moving_together' && matches(terms, description + ' carrying ' + r.item_class))
+    // Older sessions have only a track-wide item summary.
+    const legacy = !classOnly && !intervals.length && t.carried_items?.length &&
+      matches(terms, description + ' carrying ' + t.carried_items.join(' '))
+    if (!baseMatch && !interval && !legacy) return []
+    const view = interval && t.keyframes?.find((v) =>
+      v.seconds >= interval.start_sec && v.seconds <= interval.end_sec)
+    return [{
       event_id: 'track-' + t.local_track_id,
       video_id: video.video_id,
       primary_class: t.class_name,
       video_title: video.title,
       camera_name: video.camera_name,
-      timestamp_sec: t.first_seen_sec,
-      thumbnail_url: t.best_crop_url,
-      event_type: 'first_seen',
+      timestamp_sec: interval ? interval.start_sec : t.first_seen_sec,
+      thumbnail_url: interval ? view?.crop_url : t.best_crop_url,
+      event_type: interval ? 'moving_together' : 'first_seen',
       session_id: video.session_id,
-    }))
+    }]
+  })
 }
 
 export function answerFor(hits, tracked = false) {
@@ -126,7 +131,9 @@ export function answerFor(hits, tracked = false) {
     content =
       'Detected ' +
       labels.join(', ') +
-      '. Each timestamp shows a first appearance. The same subject can be counted again if tracking was interrupted.'
+      (sorted.some((hit) => hit.event_type === 'moving_together')
+        ? '. Matching movement suggests possible carrying. Check the footage to confirm.'
+        : '. Each timestamp shows a first appearance. The same subject can be counted again if tracking was interrupted.')
   } else {
     const count = hits.length
     content = 'Found ' + count + (count === 1 ? ' matching event.' : ' matching events.')

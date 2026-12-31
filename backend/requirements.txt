@@ -16,6 +16,7 @@ psycopg-pool==3.3.4
 
 # Computer vision, object detection, tracking, and zone geometry
 numpy==2.4.6
+scipy==1.18.1
 opencv-python==5.1.0.95
 ultralytics==8.4.244
 lap==0.5.14

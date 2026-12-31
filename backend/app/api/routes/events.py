@@ -42,6 +42,13 @@ def _row_to_event_response(row: dict) -> EventResponse:
         confidence=float(row["confidence"]),
         vlm_caption=row.get("vlm_caption"),
         snapshot_path=row["snapshot_path"],
+        segment_id=row.get("segment_id"),
+        source_video_url=row.get("source_cloud_url") or build_media_url(
+            row.get("source_path"), "uploads", settings=settings, require_exists=True
+        ),
+        clip_start_sec=row.get("clip_start_sec"),
+        clip_end_sec=row.get("clip_end_sec"),
+        clip_truncated=row.get("clip_truncated"),
         clip_path=row.get("clip_path"),
         crop_url=build_media_url(
             row.get("crop_path"), "snapshots", settings=settings, require_exists=True

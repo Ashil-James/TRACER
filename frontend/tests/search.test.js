@@ -77,3 +77,18 @@ test('appearance and carried items match a single track without counting carrier
   assert.equal(trackMatches('person carrying a bag', video, tracks).length, 1)
   assert.deepEqual(trackMatches('bags', video, tracks).map(t => t.primary_class), ['backpack'])
 })
+
+test('carrying search jumps to shared motion and ignores proximity alone', () => {
+  const track = {
+    local_track_id: 1, class_name: 'person', first_seen_sec: 1,
+    relationships: [{ relation: 'near', item_class: 'backpack', start_sec: 2, end_sec: 4 }],
+    keyframes: [{ seconds: 12, crop_url: '/view.jpg' }],
+  }
+  const search = () => trackMatches('person carrying a bag', videos[0], [track])
+  assert.equal(search().length, 0)
+  track.relationships.push({ relation: 'moving_together', item_class: 'backpack', start_sec: 11, end_sec: 15 })
+  assert.equal(search()[0].timestamp_sec, 11)
+  assert.equal(search()[0].thumbnail_url, '/view.jpg')
+  assert.match(answerFor(search(), true).content, /possible carrying/)
+  assert.equal(trackMatches('person', videos[0], [track])[0].timestamp_sec, 1)
+})

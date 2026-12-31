@@ -28,6 +28,11 @@ class EventResponse(BaseModel):
     confidence: float
     vlm_caption: Optional[str] = None
     snapshot_path: str
+    segment_id: Optional[int] = None
+    source_video_url: Optional[str] = None
+    clip_start_sec: Optional[float] = None
+    clip_end_sec: Optional[float] = None
+    clip_truncated: Optional[bool] = None
     clip_path: Optional[str] = None
     crop_url: Optional[str] = None
     photo_offset_sec: Optional[float] = None

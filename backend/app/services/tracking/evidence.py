@@ -1,4 +1,4 @@
-"""Retain one local crop per finalized identity, independently of its events."""
+"""Keep source views for each segment and a best crop for each published identity."""
 from collections import defaultdict
 from pathlib import Path
 from uuid import uuid4
@@ -14,9 +14,19 @@ class TrackEvidence:
         self.items = defaultdict(set)
         self.photos = {}
         self.keep = set()
+        self.views = {}
+        self.paths = set()
+        self.intervals = []
+        self.decisions = {}
 
-    def record(self, key, track):
-        if track.primary_class == "person":
+    def record(self, key, track, *, temporal=False):
+        for photo, frame, crop, _ in getattr(track, "views", []):
+            path = self.directory / f"view_{uuid4().hex}.jpg"
+            self.paths.add(path)
+            write_snapshot_jpeg(crop, path, jpeg_quality=self.quality)
+            self.views.setdefault(key, []).append(dict(frame=frame, seconds=photo.seconds,
+                score=photo.score, box=photo.box, crop_path=to_db_relative_path(path)))
+        if track.primary_class == "person" and not temporal:
             self.items[key].update(track.detected_objects - {"person"})
         photo = track.photo
         if not photo or (key in self.photos and self.photos[key][0] >= photo.score):
@@ -47,6 +57,9 @@ class TrackEvidence:
         return rows
 
     def cleanup(self, committed):
+        if not committed:
+            for path in self.paths:
+                remove_file_quietly(path)
         for _, _, path in self.photos.values():
             if not committed or path not in self.keep:
                 remove_file_quietly(path)

@@ -238,6 +238,15 @@ def test_end_to_end_upload_yolo_botsort_zones_media_and_postgres(
         assert sess_row["ended_at"] is not None
         assert sess_row["video_id"] == video_id
 
+        assert api_client.get(f"/api/videos/{video_id}/status").json()["coverage"]["status"] == "complete"
+        from app.benchmark import export
+        assert export(session_id)["boxes"]
+        segments = api_client.get(f"/api/videos/{video_id}/tracklets").json()["segments"]
+        assert segments[0]["preview_id"] == tracks[0]["local_track_id"]
+        assert len(segments[0]["observations"]) == len(segments[0]["samples"])
+        assert 2 <= len(tracks[0]["keyframes"]) <= 5
+        for view in tracks[0]["keyframes"]:
+            assert api_client.get(view["crop_url"]).status_code == 200
         # Verify events in PostgreSQL & API
         ev_resp = api_client.get("/api/events", params={"video_id": video_id})
         assert ev_resp.status_code == 200
@@ -268,6 +277,10 @@ def test_end_to_end_upload_yolo_botsort_zones_media_and_postgres(
             assert snap_file is not None and snap_file.exists()
             assert cv2.imread(str(snap_file)) is not None
 
+            assert evt["clip_start_sec"] <= evt["timestamp_sec"] + .001
+            assert evt["clip_end_sec"] >= evt["timestamp_sec"] - .001
+            assert evt["clip_truncated"] is False
+            assert evt["source_video_url"]
             assert evt["clip_path"] is not None
             clip_file = resolve_stored_path(evt["clip_path"], settings)
             assert clip_file is not None and clip_file.exists()
@@ -292,7 +305,7 @@ def test_end_to_end_upload_yolo_botsort_zones_media_and_postgres(
             else:
                 clip_http = api_client.get(evt["clip_url"], headers={"Range": "bytes=0-1023"})
             assert clip_http.status_code == 206
-            assert clip_http.headers["content-type"] == "video/mp4"
+            assert clip_http.headers["content-type"].split(";", 1)[0].strip().lower() == "video/mp4"
             assert clip_http.headers["content-range"].startswith("bytes 0-")
 
         # Verify entry crossing was detected on cam_main_gate's entry_line
@@ -321,8 +334,9 @@ def test_end_to_end_upload_yolo_botsort_zones_media_and_postgres(
             assert del_resp.status_code == 200
 
 
+@pytest.mark.parametrize("partial", [False, True])
 def test_failed_job_marks_status_failed_and_closes_session(
-    api_client: TestClient, tmp_path: Path
+    api_client: TestClient, tmp_path: Path, partial
 ) -> None:
     """Verify job failure is recorded and tracking_session.ended_at is still set."""
     from app.database.repositories import jobs_repo, videos_repo
@@ -354,6 +368,8 @@ def test_failed_job_marks_status_failed_and_closes_session(
         recorded_at=None,
         initial_status="queued",
     )
+    if partial:
+        create_synthetic_mp4(missing_path, frame_count=5)
     remove_file_quietly(mp4_path)
 
     try:
@@ -365,6 +381,10 @@ def test_failed_job_marks_status_failed_and_closes_session(
         assert job is not None
         assert job["status"] == "failed"
         assert job["error_message"]
+        if partial:
+            assert job["coverage"]["status"] == "incomplete"
+            assert job["coverage"]["decoded_frames"] == 5
+            assert sessions_repo.get_tracking_session(job["session_id"])["ended_at"]
     finally:
         api_client.delete(f"/api/videos/{video_id}")
 
@@ -394,3 +414,30 @@ def test_frontend_cors_and_v1_alias_contract(api_client: TestClient) -> None:
     assert len(v1_cams.json()) >= 3
 
 
+
+
+def test_replay_merged_segments_and_item_history(api_client, tmp_path):
+    from app.database.repositories import tracks_repo
+    from app.services.tracking.evidence import TrackEvidence
+    session = sessions_repo.create_tracking_session("cam_main_gate")["session_id"]
+    try:
+        evidence = TrackEvidence(tmp_path, 90)
+        for key, start, label in [(4, 0, "person"), (8, 5, "person"), (9, 10, "person"),
+                                  (6, 5, "backpack")]:
+            tracks_repo.insert_track(session, key, label,
+                [(start,1,1,10,10), (start+1,2,2,11,11)],
+                [(start,.85,True,None), (start+1,.9,True,None)], [])
+        evidence.decisions[8] = dict(method="appearance", target=4, similarity=.96)
+        evidence.intervals.append(dict(person_segment=8, item_segment=6, relation="moving_together",
+                                      start_sec=5, end_sec=6, observations=6))
+        tracks_repo.finalize_ids(session, {9:4}, evidence)
+        rows = tracks_repo.list_segments(session)
+        assert len(rows) == 4
+        assert tracks_repo.replay_segments(rows, set()) == {4:1,8:1,9:1,6:2}
+        assert tracks_repo.replay_segments(rows, {8}) == {4:1,8:2,9:1,6:3}
+        person, bag = tracks_repo.list_tracks(session)
+        assert len(person["samples"]) == 6 and person["carried_items"] == ["backpack"]
+        assert person["relationships"][0]["item_id"] == bag["local_track_id"]
+    finally:
+        with db_transaction() as conn:
+            conn.execute("DELETE FROM tracking_sessions WHERE session_id=%s", (session,))

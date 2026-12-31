@@ -38,6 +38,8 @@ class IdentityRecovery:
         self.horizon = horizon
         self.live: dict[int, Profile] = {}
         self.lost: dict[int, Profile] = {}
+        self.decisions = {}
+        self.last_segments = {}
         self.links: dict[int, int] = {}
 
     def identity(self, segment: int) -> int:
@@ -48,6 +50,7 @@ class IdentityRecovery:
             profile = self.live.pop(segment)
             if profile.hits >= 3:
                 self.lost[self.identity(segment)] = profile
+                self.last_segments[self.identity(segment)] = segment
         # Only the lightweight ID links survive beyond the recovery horizon.
         self.lost = {k: p for k, p in self.lost.items() if now - p.seen <= self.horizon}
 
@@ -92,7 +95,9 @@ class IdentityRecovery:
                 if (hits == 2 and match is not None and old.candidate == match
                         and now - old.seen <= 1.0 and compatible(old, sample)):
                     self.links[segment] = match
-                    self.lost.pop(match)
+                    prior = self.lost.pop(match)
+                    self.decisions[segment] = dict(method="appearance", target=self.last_segments.get(match, match),
+                        gap_sec=old.seen-prior.seen, similarity=float(prior.vector @ sample.vector))
                 if float(old.vector @ sample.vector) >= 0.80:
                     avg = 0.8 * old.vector + 0.2 * sample.vector
                     sample.vector = avg / np.linalg.norm(avg)

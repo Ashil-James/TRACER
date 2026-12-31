@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import supervision as sv
 
+from app.services.tracking.relationships import Relationships
 from app.services.tracking.edge_returns import EdgeReturns
 from app.services.tracking.recovery import IdentityRecovery
 from app.services.detection.yolo_detector import DetectionItem, FrameDetections, tracking_group
@@ -88,6 +89,7 @@ class TrackedObject:
     footpoint: Tuple[float, float]
     associated_classes: List[str] = field(default_factory=list)
     is_strong: bool = True
+    resume: Optional[dict] = None
 
 
 @dataclass
@@ -176,6 +178,7 @@ class BoTSORTSessionTracker:
         """Reset tracker state cleanly between sessions."""
         self._trackers: Dict[str, BOTSORT] = {}
         self._identities: Dict[Tuple[str, int], _Identity] = {}
+        self.relationships = Relationships()
         self.edge_returns = EdgeReturns(self.track_recovery_sec)
         self.recovery = IdentityRecovery(self.track_recovery_sec)
         self._next_id = 1
@@ -261,6 +264,7 @@ class BoTSORTSessionTracker:
             ):
                 del self._identities[key]
                 state = None
+            reassigned = state is None
             if state is None:
                 # A raw ID can survive many seconds of idle sampling. Never let a
                 # weak observation restart an expired identity.
@@ -271,6 +275,10 @@ class BoTSORTSessionTracker:
                     state = _Identity(self._next_id, item.class_id, item.class_name, now, item.bbox_xyxy)
                     self._next_id += 1
                 self._identities[key] = state
+            resume = None
+            if state.last_step and (reassigned or self._step > state.last_step + 1):
+                resume = dict(method="geometry" if reassigned else "botsort",
+                              gap_sec=now-state.last_seen, iou=float(_bbox_iou(state.box, item.bbox_xyxy)))
             state.last_seen = now
             state.last_step = self._step
             state.box = item.bbox_xyxy
@@ -290,17 +298,17 @@ class BoTSORTSessionTracker:
                 bbox_xyxy=item.bbox_xyxy,
                 footpoint=((x1 + x2) * 0.5, y2),
                 associated_classes=[state.class_name],
-                is_strong=strong,
+                is_strong=strong, resume=resume,
             ))
 
         if recover:
             self.edge_returns.observe(now, frame_bgr, appearances)
         if appearances:
             self.recovery.observe(appearances, now)
+        self.relationships.observe(now, self._associate_items(tracks))
         if not tracks:
             return TrackedFrameResult(tracks=[], sv_detections=sv.Detections.empty())
 
-        self._associate_items(tracks)
         sv_dets = sv.Detections(
             xyxy=np.asarray([t.bbox_xyxy for t in tracks], dtype=np.float32),
             confidence=np.asarray([t.confidence for t in tracks], dtype=np.float32),
@@ -309,9 +317,10 @@ class BoTSORTSessionTracker:
         )
         return TrackedFrameResult(tracks=tracks, sv_detections=sv_dets)
 
-    def _associate_items(self, tracks: List[TrackedObject]) -> None:
+    def _associate_items(self, tracks: List[TrackedObject]):
         """Add contextual tags only after repeated agreement with one nearby person."""
-        people = [t for t in tracks if t.class_name == "person"]
+        pairs = []
+        people = [t for t in tracks if t.class_name == "person" and t.is_strong]
         by_id = {state.track_id: state for state in self._identities.values()}
         for item in tracks:
             if item.class_name not in {"backpack", "handbag", "suitcase", "bottle", "laptop", "cell phone"}:
@@ -323,6 +332,9 @@ class BoTSORTSessionTracker:
                 p for p in people
                 if _is_near_or_inside(p.bbox_xyxy, item.bbox_xyxy, self.object_association_iou)
             ]
+            if len(nearby) == 1:
+                pairs.append((nearby[0], item))
+            # Legacy contextual tags are not ownership evidence.
             person = max(nearby, key=lambda p: _bbox_iou(p.bbox_xyxy, item.bbox_xyxy), default=None)
             if person is None or person.track_id != state.nearby_person:
                 state.nearby_person = person.track_id if person else None
@@ -331,3 +343,4 @@ class BoTSORTSessionTracker:
                 state.nearby_hits += 1
                 if state.nearby_hits >= 2 and item.class_name not in person.associated_classes:
                     person.associated_classes.append(item.class_name)
+        return pairs

@@ -5,7 +5,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from app.services.events.photo import Photo, assess
+from app.services.events.photo import Photo, assess, retain_view
 from app.services.events.zones import CameraZonesRuntime, PolygonZoneRuntime
 from app.services.tracking.botsort_tracker import TrackedObject
 from app.services.video.clip_buffer import BufferedFrame, RollingFrameBuffer
@@ -97,6 +97,8 @@ class TrackRuntimeState:
     cooldowns: Dict[Tuple[str, str], float] = field(default_factory=dict)
     zone_occupancy: Dict[str, ZoneOccupancyState] = field(default_factory=dict)
     candidate_frames: List[BufferedFrame] = field(default_factory=list)
+    observations: list = field(default_factory=list)
+    views: list = field(default_factory=list)
     samples: list[tuple[float, int, int, int, int]] = field(default_factory=list)
 
     @property
@@ -238,6 +240,9 @@ class EventRuleEngine:
             if self.on_track_finalized is not None:
                 left, top, right, bottom = map(round, obj.bbox_xyxy)
                 state.samples.append((round(timestamp_sec, 3), left, top, right, bottom))
+                state.observations.append((buffered_frame.frame_idx, float(obj.confidence), bool(obj.is_strong), obj.resume))
+                if photo and obj.is_strong:
+                    retain_view(state.views, photo, buffered_frame.frame_idx, frame_bgr)
 
             # Only strong observations confirm a subject. Keep weaker matches for
             # continuity, but do not create a new line event from an uncertain box.

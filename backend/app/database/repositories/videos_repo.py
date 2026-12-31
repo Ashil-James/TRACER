@@ -141,7 +141,7 @@ _VIDEO_JOIN_SELECT = """
         COALESCE(j.frames_skipped, 0) AS frames_skipped,
         COALESCE(j.events_detected, 0) AS events_detected,
         tc.track_counts,
-        j.error_message,
+        j.coverage, j.error_message,
         j.started_at,
         j.completed_at,
         j.updated_at
@@ -217,8 +217,11 @@ def delete_video_by_id(video_id: str) -> Optional[Dict[str, Any]]:
             return None
         event_media = list(conn.execute(media_sql, (video_id,)).fetchall())
         event_media.extend(conn.execute(
-            "SELECT best_crop_path AS crop_path FROM object_tracks WHERE video_id = %s::uuid AND best_crop_path IS NOT NULL",
-            (video_id,),
+            """SELECT best_crop_path AS crop_path FROM object_tracks
+               WHERE video_id = %s::uuid AND best_crop_path IS NOT NULL
+               UNION ALL SELECT k->>'crop_path' FROM tracklets t JOIN tracking_sessions s USING(session_id)
+               CROSS JOIN LATERAL jsonb_array_elements(t.keyframes) k WHERE s.video_id=%s::uuid""",
+            (video_id, video_id),
         ).fetchall())
         conn.execute(delete_sessions_sql, (video_id,))
         conn.execute(delete_video_sql, (video_id,))

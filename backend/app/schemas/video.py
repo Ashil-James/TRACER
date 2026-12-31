@@ -39,6 +39,7 @@ class VideoStatusResponse(BaseModel):
     session_id: Optional[str] = None
     status: str
     progress: float
+    coverage: Optional[dict] = None
     frames_total: int = 0
     frames_read: int = 0
     frames_selected: int = 0
@@ -52,6 +53,7 @@ class VideoStatusResponse(BaseModel):
 
 
 class VideoDetailResponse(BaseModel):
+    coverage: Optional[dict] = None
     video_id: str
     job_id: Optional[str] = None
     session_id: Optional[str] = None
@@ -87,6 +89,8 @@ class VideoDetailResponse(BaseModel):
 
 
 class ObjectTrackResponse(BaseModel):
+    keyframes: list[dict] = Field(default_factory=list)
+    relationships: list[dict] = Field(default_factory=list)
     session_id: str
     camera_id: str
     video_id: Optional[str] = None
