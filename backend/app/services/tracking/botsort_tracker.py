@@ -16,11 +16,11 @@ from app.services.detection.yolo_detector import DetectionItem, FrameDetections,
 _BACKEND_DIR = Path(__file__).resolve().parents[3]
 os.environ.setdefault("YOLO_CONFIG_DIR", str(_BACKEND_DIR / ".ultralytics"))
 
-from ultralytics.trackers.byte_tracker import BYTETracker  # noqa: E402
+from ultralytics.trackers.bot_sort import BOTSORT  # noqa: E402
 
 
 class _TrackerBoxes:
-    """Minimal Boxes-compatible adapter for Ultralytics BYTETracker."""
+    """Minimal Boxes-compatible adapter for Ultralytics BOTSORT."""
 
     def __init__(self, xyxy: np.ndarray, conf: np.ndarray, cls: np.ndarray) -> None:
         self.xyxy = np.asarray(xyxy, dtype=np.float32).reshape(-1, 4) if len(xyxy) else np.empty((0, 4), dtype=np.float32)
@@ -129,9 +129,9 @@ def _center_color(frame: Optional[np.ndarray], box: tuple) -> Optional[np.ndarra
     return np.array(cv2.mean(crop)[:3])
 
 
-class ByteTrackSessionTracker:
+class BoTSORTSessionTracker:
     """
-    Single-session ByteTrack wrapper preserving local track IDs across a video.
+    Single-session BoT-SORT wrapper preserving local track IDs across a video.
     """
 
     def __init__(
@@ -152,7 +152,7 @@ class ByteTrackSessionTracker:
         self.track_lost_buffer_sec = float(track_lost_buffer_sec)
         self.reset()
 
-    def _create_tracker(self) -> BYTETracker:
+    def _create_tracker(self) -> BOTSORT:
         args = SimpleNamespace(
             track_high_thresh=self.track_activation_threshold,
             track_low_thresh=self.track_low_threshold,
@@ -160,12 +160,16 @@ class ByteTrackSessionTracker:
             track_buffer=self.track_buffer_steps,
             match_thresh=self.match_threshold,
             fuse_score=False,
+            gmc_method="sparseOptFlow",
+            proximity_thresh=0.5,
+            appearance_thresh=0.8,
+            with_reid=False,  # Session recovery already checks appearance.
         )
-        return BYTETracker(args)
+        return BOTSORT(args)
 
     def reset(self) -> None:
         """Reset tracker state cleanly between sessions."""
-        self._trackers: Dict[str, BYTETracker] = {}
+        self._trackers: Dict[str, BOTSORT] = {}
         self._identities: Dict[Tuple[str, int], _Identity] = {}
         self._next_id = 1
         self._step = 0
@@ -196,7 +200,7 @@ class ByteTrackSessionTracker:
         *,
         timestamp_sec: Optional[float] = None,
     ) -> TrackedFrameResult:
-        # ByteTrack associates solely by geometry. Separate unrelated classes so a
+        # BoT-SORT associates solely by geometry. Separate unrelated classes so a
         # bicycle, bag or vehicle cannot take over the track of a person.
         self._step += 1
         now = self._step if timestamp_sec is None else timestamp_sec
@@ -225,7 +229,7 @@ class ByteTrackSessionTracker:
             state = self._identities.get(key)
             strong = item.confidence >= self.track_activation_threshold
             color = _center_color(frame_bgr, item.bbox_xyxy) if strong else None
-            # ByteTrack can also reuse its own lost ID when a different subject
+            # BoT-SORT can also reuse its own lost ID when a different subject
             # occupies the same spot. Only veto it across an actual gap.
             if (
                 state is not None and self._step > state.last_step + 1

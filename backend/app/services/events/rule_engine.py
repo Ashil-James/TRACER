@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from app.services.events.zones import CameraZonesRuntime, PolygonZoneRuntime
-from app.services.tracking.bytetrack_tracker import TrackedObject
+from app.services.tracking.botsort_tracker import TrackedObject
 from app.services.video.clip_buffer import BufferedFrame, RollingFrameBuffer
 
 
@@ -463,7 +463,7 @@ class EventRuleEngine:
         occ.active_event_key = None
 
     def _retire_track(self, state: TrackRuntimeState, *, now_sec: float) -> None:
-        # A first-frame ByteTrack ID can be a one-frame false positive, even in a
+        # A first-frame BoT-SORT ID can be a one-frame false positive, even in a
         # restricted zone. Discard provisional events on expiry and at EOF.
         if state.detection_count < 2:
             for key, evt in list(self._active_events.items()):

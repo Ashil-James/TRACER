@@ -10,7 +10,7 @@ import pytest
 from app.services.detection.yolo_detector import DetectionItem, FrameDetections, YoloDetector
 from app.services.events.rule_engine import EventRuleEngine
 from app.services.events.zones import ZoneConfigError, parse_camera_zones
-from app.services.tracking.bytetrack_tracker import ByteTrackSessionTracker
+from app.services.tracking.botsort_tracker import BoTSORTSessionTracker
 from app.services.video.clip_buffer import (
     RollingFrameBuffer,
     verify_playable_clip,
@@ -110,8 +110,8 @@ def test_yolo_detection_output_parsing() -> None:
     assert parsed.confidence[1] == pytest.approx(0.67)
 
 
-def test_bytetrack_id_persistence_and_session_reset() -> None:
-    tracker = ByteTrackSessionTracker(
+def test_botsort_id_persistence_and_session_reset() -> None:
+    tracker = BoTSORTSessionTracker(
         track_activation_threshold=0.35,
         track_buffer_steps=10,
         match_threshold=0.8,
@@ -239,7 +239,7 @@ def test_entry_exit_direction_logic() -> None:
 
 def test_rule_engine_loitering_grace_restricted_dedup_and_general() -> None:
     import supervision as sv
-    from app.services.tracking.bytetrack_tracker import TrackedObject
+    from app.services.tracking.botsort_tracker import TrackedObject
 
     cfg = {
         "reference_resolution": [1000, 1000],

@@ -82,11 +82,11 @@ class YoloDetector:
     def __init__(
         self,
         *,
-        model_path: str | Path = "yolo11n.pt",
+        model_path: str | Path = "yolo11s.pt",
         device: str = "auto",
         confidence_threshold: float = 0.35,
         iou_threshold: float = 0.60,
-        image_size: int = 640,
+        image_size: int = 960,
         allowed_classes: Optional[Set[str]] = None,
     ) -> None:
         self.model_path = str(model_path)

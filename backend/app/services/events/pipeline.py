@@ -32,7 +32,7 @@ from app.services.storage.media_storage import (
     resolve_stored_path,
     to_db_relative_path,
 )
-from app.services.tracking.bytetrack_tracker import ByteTrackSessionTracker
+from app.services.tracking.botsort_tracker import BoTSORTSessionTracker
 from app.services.video.clip_buffer import (
     RollingFrameBuffer,
     sanitize_fps,
@@ -58,7 +58,7 @@ class PipelineRunStats:
 class VideoProcessingPipeline:
     """
     Executes Pipeline A end-to-end for a queued video:
-      tracking_session -> OpenCV frames -> MOG2 -> YOLO -> ByteTrack -> zones -> rules -> snapshots/clips -> PostgreSQL
+      tracking_session -> OpenCV frames -> MOG2 -> YOLO -> BoT-SORT -> zones -> rules -> snapshots/clips -> PostgreSQL
     """
 
     def __init__(
@@ -232,7 +232,7 @@ class VideoProcessingPipeline:
             base_timestamp = base_timestamp.replace(tzinfo=timezone.utc)
 
         cap: Optional[cv2.VideoCapture] = None
-        tracker: Optional[ByteTrackSessionTracker] = None
+        tracker: Optional[BoTSORTSessionTracker] = None
 
         frames_read = 0
         frames_selected = 0
@@ -271,7 +271,7 @@ class VideoProcessingPipeline:
                 5, int(round(effective_track_hz * lost_sec)),
             )
 
-            tracker = ByteTrackSessionTracker(
+            tracker = BoTSORTSessionTracker(
                 track_activation_threshold=self.activation_threshold,
                 track_low_threshold=self.low_threshold,
                 track_lost_buffer_sec=lost_sec,
@@ -350,7 +350,7 @@ class VideoProcessingPipeline:
                 elif motion_res.has_motion:
                     should_infer = frames_since_infer >= motion_stride
                 elif has_active_state:
-                    # Keep updating ByteTrack & loitering timers when subject becomes stationary
+                    # Keep updating BoT-SORT & loitering timers when subject becomes stationary
                     should_infer = frames_since_infer >= heartbeat_stride
                 elif idle_anchor_stride > 0 and frames_since_infer >= idle_anchor_stride:
                     should_infer = True

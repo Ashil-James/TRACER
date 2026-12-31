@@ -92,17 +92,17 @@ class Settings(BaseSettings):
     idle_anchor_check_sec: float = 2.0
 
     # YOLO Object Detection
-    yolo_model_path: str = "yolo11n.pt"
+    yolo_model_path: str = "yolo11s.pt"
     yolo_device: str = "auto"
     yolo_confidence_threshold: float = Field(default=0.35, gt=0, le=1)
     yolo_iou_threshold: float = 0.60
-    yolo_image_size: int = 640
+    yolo_image_size: int = 960
     yolo_allowed_classes: str = (
         "person,bicycle,car,motorcycle,bus,truck,"
         "backpack,handbag,suitcase,bottle,laptop,cell phone"
     )
 
-    # ByteTrack Tracking
+    # BoT-SORT Tracking
     track_activation_threshold: float = Field(default=0.35, gt=0, le=1)
     track_low_threshold: float = Field(default=0.10, ge=0, lt=1)
     track_lost_buffer_sec: float = Field(default=3.0, gt=0)

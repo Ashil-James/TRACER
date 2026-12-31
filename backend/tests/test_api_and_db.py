@@ -158,13 +158,13 @@ def test_database_event_constraints_and_session_lifecycle() -> None:
             conn.execute("DELETE FROM tracking_sessions WHERE session_id = %s::uuid", (sess_id,))
 
 
-def test_end_to_end_upload_yolo_bytetrack_zones_media_and_postgres(
+def test_end_to_end_upload_yolo_botsort_zones_media_and_postgres(
     api_client: TestClient, tmp_path: Path
 ) -> None:
     """
     Upload a real-person MP4 (sliding person patch from ultralytics assets across
     cam_main_gate's entry_line at y=400), process asynchronously through the background
-    worker (MOG2 + YOLO11n + ByteTrack + Supervision LineZone + RollingBuffer + FFmpeg),
+    worker (MOG2 + YOLO11s + BoT-SORT + Supervision LineZone + RollingBuffer + FFmpeg),
     and verify PostgreSQL event rows, snapshots, clips, and HTTP media Range streaming.
     """
     mp4_path = create_real_subject_mp4(

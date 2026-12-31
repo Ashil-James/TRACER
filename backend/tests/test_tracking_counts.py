@@ -7,7 +7,7 @@ from app.services.detection.yolo_detector import DetectionItem, FrameDetections,
 from app.services.events.pipeline import VideoProcessingPipeline
 from app.services.events.rule_engine import EventRuleEngine
 from app.services.events.zones import parse_camera_zones
-from app.services.tracking.bytetrack_tracker import ByteTrackSessionTracker, TrackedObject
+from app.services.tracking.botsort_tracker import BoTSORTSessionTracker, TrackedObject
 from app.services.video.clip_buffer import RollingFrameBuffer
 
 
@@ -42,7 +42,7 @@ def test_partial_boxes_and_disagreeing_labels_do_not_hide_distinct_neighbors():
 def test_weak_matches_extend_a_track_but_cannot_start_or_revive_it():
     pipeline = VideoProcessingPipeline(settings=Settings(_env_file=None, cloudinary_enabled=False))
     assert pipeline.detector.confidence_threshold == 0.10
-    tracker = ByteTrackSessionTracker(track_lost_buffer_sec=2)
+    tracker = BoTSORTSessionTracker(track_lost_buffer_sec=2)
     weak = detections(person(confidence=.21))
     assert not tracker.update(weak, timestamp_sec=0).tracks
     first = tracker.update(detections(person()), timestamp_sec=.1).tracks[0]
@@ -55,9 +55,9 @@ def test_weak_matches_extend_a_track_but_cannot_start_or_revive_it():
 
 
 def test_recover_fragment_only_when_unambiguous_and_appearance_agrees():
-    # Force ByteTrack to lose its internal ID before the session's time limit.
+    # Force BoT-SORT to lose its internal ID before the session's time limit.
     def run(color, second_person=False):
-        tracker = ByteTrackSessionTracker(track_buffer_steps=3)
+        tracker = BoTSORTSessionTracker(track_buffer_steps=3)
         frame = np.zeros((120, 160, 3), dtype=np.uint8)
         initial = detections(person(), person(34)) if second_person else detections(person())
         for i in range(2):
@@ -74,7 +74,7 @@ def test_recover_fragment_only_when_unambiguous_and_appearance_agrees():
 
 
 def test_bag_is_one_track_and_only_tags_one_person_after_repeated_matches():
-    tracker = ByteTrackSessionTracker()
+    tracker = BoTSORTSessionTracker()
     bag = DetectionItem(24, "backpack", .92, (37, 37, 55, 67))
     car = DetectionItem(2, "car", .91, (10, 10, 50, 110))
     current = detections(person(), person(33), bag, car)
@@ -90,7 +90,7 @@ def test_bag_is_one_track_and_only_tags_one_person_after_repeated_matches():
 
 
 def test_reused_raw_id_after_occlusion_does_not_merge_different_appearances():
-    tracker = ByteTrackSessionTracker()
+    tracker = BoTSORTSessionTracker()
     frame = np.zeros((120, 160, 3), dtype=np.uint8)
     for i in range(2):
         before = tracker.update(detections(person()), frame, timestamp_sec=i / 10)
@@ -100,7 +100,7 @@ def test_reused_raw_id_after_occlusion_does_not_merge_different_appearances():
 
 
 def test_vehicle_label_corrects_without_counting_a_second_vehicle():
-    tracker = ByteTrackSessionTracker()
+    tracker = BoTSORTSessionTracker()
     box = (10, 20, 90, 65)
     car = DetectionItem(2, "car", .85, box)
     truck = DetectionItem(7, "truck", .6, box)

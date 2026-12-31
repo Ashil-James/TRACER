@@ -52,7 +52,7 @@ def create_real_subject_mp4(
 ) -> Path:
     """
     Create an MP4 where a real photo patch from ultralytics assets (person)
-    slides vertically across y=150..550 so YOLO11n detects a real person
+    slides vertically across y=150..550 so YOLO11s detects a real person
     moving across zone boundaries while background remains static.
     """
     import ultralytics
