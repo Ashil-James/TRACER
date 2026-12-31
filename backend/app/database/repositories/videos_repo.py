@@ -190,6 +190,7 @@ def delete_video_by_id(video_id: str) -> Optional[Dict[str, Any]]:
     media_sql = """
         SELECT
             e.snapshot_path,
+            e.crop_path,
             e.clip_path,
             e.snapshot_cloudinary_public_id,
             e.clip_cloudinary_public_id
@@ -215,6 +216,10 @@ def delete_video_by_id(video_id: str) -> Optional[Dict[str, Any]]:
         if not video_row:
             return None
         event_media = list(conn.execute(media_sql, (video_id,)).fetchall())
+        event_media.extend(conn.execute(
+            "SELECT best_crop_path AS crop_path FROM object_tracks WHERE video_id = %s::uuid AND best_crop_path IS NOT NULL",
+            (video_id,),
+        ).fetchall())
         conn.execute(delete_sessions_sql, (video_id,))
         conn.execute(delete_video_sql, (video_id,))
 

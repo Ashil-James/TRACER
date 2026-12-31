@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import math
 from pathlib import Path
@@ -18,6 +18,7 @@ class DetectionItem:
     class_name: str
     confidence: float
     bbox_xyxy: Tuple[float, float, float, float]
+    feature: Optional[np.ndarray] = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,9 @@ class YoloDetector:
         raw_xyxy = _to_numpy(boxes.xyxy)
         if len(raw_xyxy) == 0:
             return FrameDetections.from_items([])
+        features = getattr(result, "feats", None)
+        if features is not None:
+            features = _to_numpy(features)
         raw_conf = _to_numpy(boxes.conf)
         raw_cls = _to_numpy(boxes.cls)
         shape = getattr(result, "orig_shape", None)
@@ -171,7 +175,10 @@ class YoloDetector:
             if x2 <= x1 or y2 <= y1:
                 continue
 
-            item = DetectionItem(cls_id, cls_name, conf, (x1, y1, x2, y2))
+            item = DetectionItem(
+                cls_id, cls_name, conf, (x1, y1, x2, y2),
+                feature=features[idx] if features is not None else None,
+            )
             if not any(_duplicate(item, other) for other in items):
                 items.append(item)
 
@@ -179,11 +186,14 @@ class YoloDetector:
 
     def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
         """Run YOLO inference on a single BGR frame and return filtered detections."""
+        from app.services.detection.reid_predictor import ReIDPredictor
+
         self.load()
         assert self._model is not None
         with self._lock:
             results = self._model.predict(
                 source=frame_bgr,
+                predictor=ReIDPredictor,
                 conf=self.confidence_threshold,
                 iou=self.iou_threshold,
                 imgsz=self.image_size,

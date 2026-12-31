@@ -309,9 +309,16 @@ function VideoDetails() {
                           .slice()
                           .sort((a, b) => a.timestamp_sec - b.timestamp_sec)
                           .map((e) => (
+                            <div key={e.event_id} className="flex items-center gap-2">
+                            {e.crop_url && (
+                              <a href={e.crop_url} target="_blank" rel="noreferrer"
+                                 className="shrink-0" title={`Open close-up at ${formatTimestampLabel(e.photo_offset_sec)}`}>
+                                <img loading="lazy" src={e.crop_url} alt={`Open ${e.primary_class} close-up`}
+                                     className="h-16 w-14 rounded object-contain bg-black/10" />
+                              </a>
+                            )}
                             <button
-                              className="row w-full text-left"
-                              key={e.event_id}
+                              className="row w-full min-w-0 text-left"
                               disabled={!playable || busy}
                               aria-pressed={selection?.result === e}
                               onClick={() => jump(e, e.timestamp_sec)}
@@ -326,6 +333,11 @@ function VideoDetails() {
                                   .join(' · ')
                                   .replaceAll('_', ' ')}
                             </button>
+                            {e.snapshot_url && (
+                              <a href={e.snapshot_url} target="_blank" rel="noreferrer"
+                                 className="shrink-0 text-xs underline">Full frame</a>
+                            )}
+                            </div>
                           ))}
                         {events.length === 500 && <small>Showing the latest 500 events.</small>}
                       </div>

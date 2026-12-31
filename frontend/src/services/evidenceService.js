@@ -18,6 +18,7 @@ export function normalizeEventRecord(raw) {
     timestamp_sec:
       Number.isFinite(raw.timestamp_sec) && raw.timestamp_sec >= 0 ? raw.timestamp_sec : null,
     end_timestamp_sec: typeof raw.end_timestamp_sec === 'number' ? raw.end_timestamp_sec : null,
+    crop_url: resolveMediaUrl(raw.crop_url),
     thumbnail_url: resolveMediaUrl(raw.thumbnail_url || raw.snapshot_url),
     snapshot_url: resolveMediaUrl(raw.snapshot_url || raw.thumbnail_url),
     clip_url: resolveMediaUrl(raw.clip_url),

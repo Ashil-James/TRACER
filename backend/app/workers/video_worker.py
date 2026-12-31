@@ -52,7 +52,7 @@ class VideoWorker:
         self._thread.start()
         logger.info("Background video worker started.")
 
-    def stop(self, timeout_sec: float = 5.0) -> None:
+    def stop(self, timeout_sec: Optional[float] = 5.0) -> None:
         self._stop_event.set()
         self._queue.put(None)
         if self._thread and self._thread.is_alive():

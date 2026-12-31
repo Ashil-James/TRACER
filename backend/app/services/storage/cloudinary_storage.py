@@ -18,19 +18,6 @@ from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EVENT_TYPES: tuple[str, ...] = (
-    "entry",
-    "exit",
-    "loitering",
-    "restricted_access",
-    "general_activity",
-)
-DEFAULT_CAMERA_IDS: tuple[str, ...] = (
-    "cam_main_gate",
-    "cam_lobby_01",
-    "cam_server_room",
-)
-
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _CLOUDINARY_MIN_CHUNK_BYTES = 5 * 1024 * 1024
 _CLOUDINARY_API_BASE = "https://api.cloudinary.com/v1_1"
@@ -62,25 +49,19 @@ def sanitize_folder_segment(value: Optional[str], fallback: str = "default") -> 
 
 def get_video_folder(camera_id: Optional[str], settings: Optional[Settings] = None) -> str:
     cfg = settings or get_settings()
-    cam = sanitize_folder_segment(camera_id, "general")
-    return f"{cfg.cloudinary_videos_folder}/{cam}"
+    return f"{cfg.cloudinary_root_folder}/uploads"
 
 
 def get_clip_folder(event_type: Optional[str], settings: Optional[Settings] = None) -> str:
-    cfg = settings or get_settings()
-    evt = sanitize_folder_segment(event_type, "general_activity")
-    return f"{cfg.cloudinary_clips_folder}/{evt}"
+    return f"{(settings or get_settings()).cloudinary_root_folder}/clips"
 
 
 def get_event_snapshot_folder(event_type: Optional[str], settings: Optional[Settings] = None) -> str:
-    cfg = settings or get_settings()
-    evt = sanitize_folder_segment(event_type, "general_activity")
-    return f"{cfg.cloudinary_snapshots_folder}/events/{evt}"
+    return f"{(settings or get_settings()).cloudinary_root_folder}/snapshots"
 
 
 def get_video_thumbnail_folder(settings: Optional[Settings] = None) -> str:
-    cfg = settings or get_settings()
-    return f"{cfg.cloudinary_snapshots_folder}/thumbnails"
+    return get_event_snapshot_folder(None, settings)
 
 
 def sign_cloudinary_params(params: Dict[str, Any], api_secret: str) -> str:
@@ -99,37 +80,10 @@ def build_default_folder_paths(
     event_types: Optional[Iterable[str]] = None,
     settings: Optional[Settings] = None,
 ) -> List[str]:
-    """Return the ordered hierarchy of Cloudinary folders and subfolders for TRACER."""
+    """Keep legacy arguments compatible without creating per-camera or per-event folders."""
     cfg = settings or get_settings()
-    cams = tuple(camera_ids) if camera_ids is not None else DEFAULT_CAMERA_IDS
-    evts = tuple(event_types) if event_types is not None else DEFAULT_EVENT_TYPES
-
-    paths: List[str] = [
-        cfg.cloudinary_root_folder,
-        cfg.cloudinary_videos_folder,
-    ]
-    for cam_id in cams:
-        paths.append(get_video_folder(cam_id, cfg))
-
-    paths.append(cfg.cloudinary_clips_folder)
-    for evt_type in evts:
-        paths.append(get_clip_folder(evt_type, cfg))
-
-    paths.append(cfg.cloudinary_snapshots_folder)
-    paths.append(get_video_thumbnail_folder(cfg))
-    paths.append(f"{cfg.cloudinary_snapshots_folder}/events")
-    for evt_type in evts:
-        paths.append(get_event_snapshot_folder(evt_type, cfg))
-
-    # Deduplicate while preserving hierarchy order
-    seen: set[str] = set()
-    ordered: List[str] = []
-    for path in paths:
-        norm = path.strip("/")
-        if norm and norm not in seen:
-            seen.add(norm)
-            ordered.append(norm)
-    return ordered
+    return [cfg.cloudinary_root_folder, get_video_folder(None, cfg),
+            get_clip_folder(None, cfg), get_event_snapshot_folder(None, cfg)]
 
 
 class CloudinaryStorageService:
@@ -174,7 +128,11 @@ class CloudinaryStorageService:
             return self._http_client
         with self._lock:
             if self._owned_client is None or self._owned_client.is_closed:
-                self._owned_client = httpx.Client(timeout=120.0)
+                self._owned_client = httpx.Client(
+                    timeout=120.0,
+                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8,
+                                        keepalive_expiry=60.0),
+                )
             return self._owned_client
 
     def close(self) -> None:
@@ -572,14 +530,8 @@ def _cli_main() -> None:
             print(f"  - {item}")
 
     if args.list:
-        root = service.settings.cloudinary_root_folder
-        tree = {
-            root: service.list_subfolders(root),
-            f"{root}/videos": service.list_subfolders(f"{root}/videos"),
-            f"{root}/clips": service.list_subfolders(f"{root}/clips"),
-            f"{root}/snapshots": service.list_subfolders(f"{root}/snapshots"),
-            f"{root}/snapshots/events": service.list_subfolders(f"{root}/snapshots/events"),
-        }
+        tree = {path: service.list_subfolders(path)
+                for path in build_default_folder_paths(settings=service.settings)}
         print(json.dumps(tree, indent=2))
 
 

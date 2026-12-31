@@ -165,7 +165,8 @@ export function TracerProvider({ children }) {
       if (canSearchTracks(query, video)) {
         try {
           const tracks = await getVideoTracks(videoId)
-          if (tracks.length) answer = answerFor(trackMatches(query, video, tracks), true)
+          const matched = trackMatches(query, video, tracks)
+          if (matched.length) answer = answerFor(matched, true)
         } catch (err) {
           if (err.status !== 409 && err.status !== 404) throw err
         }

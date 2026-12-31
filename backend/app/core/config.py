@@ -67,9 +67,6 @@ class Settings(BaseSettings):
     cloudinary_enabled: bool = True
     cloudinary_secure: bool = True
     cloudinary_root_folder: str = "tracer"
-    cloudinary_videos_folder: str = "tracer/videos"
-    cloudinary_clips_folder: str = "tracer/clips"
-    cloudinary_snapshots_folder: str = "tracer/snapshots"
     cloudinary_chunk_size_bytes: int = 20 * 1024 * 1024
     cloudinary_delete_local_after_upload: bool = False
 
@@ -88,7 +85,6 @@ class Settings(BaseSettings):
 
     # Inference sampling & stationary track preservation
     inference_sample_fps: float = 8.0
-    stationary_heartbeat_fps: float = 2.0
     idle_anchor_check_sec: float = 2.0
 
     # YOLO Object Detection
@@ -105,6 +101,7 @@ class Settings(BaseSettings):
     # BoT-SORT Tracking
     track_activation_threshold: float = Field(default=0.35, gt=0, le=1)
     track_low_threshold: float = Field(default=0.10, ge=0, lt=1)
+    track_recovery_sec: float = Field(default=20.0, ge=0)
     track_lost_buffer_sec: float = Field(default=3.0, gt=0)
     track_min_matching_threshold: float = 0.8
 
@@ -161,9 +158,6 @@ class Settings(BaseSettings):
 
     @field_validator(
         "cloudinary_root_folder",
-        "cloudinary_videos_folder",
-        "cloudinary_clips_folder",
-        "cloudinary_snapshots_folder",
         mode="before",
     )
     @classmethod

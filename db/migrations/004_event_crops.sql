@@ -1,0 +1,3 @@
+ALTER TABLE events
+    ADD COLUMN IF NOT EXISTS crop_path TEXT,
+    ADD COLUMN IF NOT EXISTS photo_offset_sec DOUBLE PRECISION;

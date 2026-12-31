@@ -5,6 +5,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
+from app.services.events.photo import Photo, assess
 from app.services.events.zones import CameraZonesRuntime, PolygonZoneRuntime
 from app.services.tracking.botsort_tracker import TrackedObject
 from app.services.video.clip_buffer import BufferedFrame, RollingFrameBuffer
@@ -21,6 +22,7 @@ class ActiveEvent:
     end_timestamp_sec: float
     best_frame_bgr: np.ndarray
     best_confidence: float
+    photo: Optional[Photo] = None
     confidences: List[float] = field(default_factory=list)
     detected_objects: Set[str] = field(default_factory=set)
     clip_frames: List[BufferedFrame] = field(default_factory=list)
@@ -34,11 +36,13 @@ class ActiveEvent:
         frame_bgr: np.ndarray,
         confidence: float,
         objects: List[str],
+        photo: Optional[Photo],
     ) -> None:
         self.end_timestamp_sec = max(self.end_timestamp_sec, timestamp_sec)
         self.confidences.append(float(confidence))
         self.detected_objects.update(objects)
-        if confidence >= self.best_confidence:
+        if photo and (not self.photo or photo.score > self.photo.score):
+            self.photo = photo
             self.best_confidence = float(confidence)
             self.best_frame_bgr = frame_bgr.copy()
 
@@ -71,6 +75,7 @@ class ZoneOccupancyState:
     dwell_frames: List[BufferedFrame] = field(default_factory=list)
     best_frame_bgr: Optional[np.ndarray] = None
     best_confidence: float = 0.0
+    photo: Optional[Photo] = None
     confidences: List[float] = field(default_factory=list)
     detected_objects: Set[str] = field(default_factory=set)
 
@@ -84,6 +89,7 @@ class TrackRuntimeState:
     detection_count: int
     best_frame_bgr: np.ndarray
     best_confidence: float
+    photo: Optional[Photo] = None
     confidences: List[float] = field(default_factory=list)
     detected_objects: Set[str] = field(default_factory=set)
     zone_hits: Dict[str, int] = field(default_factory=dict)
@@ -186,6 +192,15 @@ class EventRuleEngine:
             if obj.track_id in seen_ids:
                 continue
             seen_ids.add(obj.track_id)
+            photo = assess(frame_bgr, obj, tracks, timestamp_sec)
+            # Line crossings can use a clearer view just after the crossing.
+            for evt in self._active_events.values():
+                if (evt.local_track_id == obj.track_id and evt.event_type in ("entry", "exit")
+                        and timestamp_sec <= evt.start_timestamp_sec + min(.5, self.clip_post_event_sec)
+                        and photo and (not evt.photo or photo.score > evt.photo.score)):
+                    evt.best_frame_bgr = frame_bgr.copy()
+                    evt.best_confidence = obj.confidence
+                    evt.photo = photo
             state = self._tracks.get(obj.track_id)
             if state is None:
                 pre_frames = self.rolling_buffer.snapshot()
@@ -199,6 +214,7 @@ class EventRuleEngine:
                     detection_count=int(obj.is_strong),
                     best_frame_bgr=frame_bgr.copy(),
                     best_confidence=obj.confidence,
+                    photo=photo,
                     confidences=[obj.confidence],
                     detected_objects=set(obj.associated_classes),
                     candidate_frames=pre_frames[-self.max_clip_frames :],
@@ -214,7 +230,8 @@ class EventRuleEngine:
                     # Keep exactly one subject label, fixed once evidence is emitted.
                     state.primary_class = obj.class_name
                     state.detected_objects = {obj.class_name}
-                if obj.confidence >= state.best_confidence:
+                if photo and (not state.photo or photo.score > state.photo.score):
+                    state.photo = photo
                     state.best_confidence = obj.confidence
                     state.best_frame_bgr = frame_bgr.copy()
 
@@ -236,6 +253,7 @@ class EventRuleEngine:
                     buffered_frame=buffered_frame,
                     timestamp_sec=timestamp_sec,
                     confidence=obj.confidence,
+                    photo=photo,
                     objects=obj.associated_classes if state.primary_class == "person" else [state.primary_class],
                 )
 
@@ -252,6 +270,7 @@ class EventRuleEngine:
                     is_inside=is_inside,
                     associated_objects=obj.associated_classes,
                     confidence=obj.confidence,
+                    photo=photo,
                     frame_bgr=frame_bgr,
                     buffered_frame=buffered_frame,
                     timestamp_sec=timestamp_sec,
@@ -295,6 +314,7 @@ class EventRuleEngine:
         timestamp_sec: float,
         confidence: float,
         objects: List[str],
+        photo: Optional[Photo],
     ) -> None:
         key = self._next_event_key(state.track_id, event_type, zone_name)
         pre_frames = self.rolling_buffer.snapshot()
@@ -311,6 +331,7 @@ class EventRuleEngine:
             end_timestamp_sec=timestamp_sec,
             best_frame_bgr=frame_bgr.copy(),
             best_confidence=confidence,
+            photo=photo,
             confidences=[confidence],
             detected_objects=set(objects),
             clip_frames=pre_frames[-self.max_clip_frames :],
@@ -333,6 +354,7 @@ class EventRuleEngine:
         frame_bgr: Optional[np.ndarray],
         buffered_frame: BufferedFrame,
         timestamp_sec: float,
+        photo: Optional[Photo] = None,
     ) -> None:
         occ = state.zone_occupancy.get(poly.name)
         if occ is None:
@@ -355,6 +377,7 @@ class EventRuleEngine:
                 occ.dwell_frames = []
                 occ.best_frame_bgr = frame_bgr.copy()
                 occ.best_confidence = confidence
+                occ.photo = photo
                 occ.confidences = [confidence]
                 occ.detected_objects = set(associated_objects)
 
@@ -371,6 +394,7 @@ class EventRuleEngine:
                             end_timestamp_sec=timestamp_sec,
                             best_frame_bgr=frame_bgr.copy(),
                             best_confidence=confidence,
+                            photo=photo,
                             confidences=[confidence],
                             detected_objects=set(associated_objects),
                             clip_frames=list(occ.entry_pre_frames),
@@ -387,7 +411,8 @@ class EventRuleEngine:
                 occ.missed_since_sec = None
                 occ.confidences.append(confidence)
                 occ.detected_objects.update(associated_objects)
-                if confidence >= occ.best_confidence:
+                if not occ.active_event_key and photo and (not occ.photo or photo.score > occ.photo.score):
+                    occ.photo = photo
                     occ.best_confidence = confidence
                     occ.best_frame_bgr = frame_bgr.copy()
 
@@ -397,6 +422,7 @@ class EventRuleEngine:
                         frame_bgr=frame_bgr,
                         confidence=confidence,
                         objects=associated_objects,
+                        photo=photo,
                     )
                 elif not poly.is_restricted:
                     threshold = (
@@ -420,7 +446,8 @@ class EventRuleEngine:
                             start_timestamp_sec=occ.entered_at_sec,
                             end_timestamp_sec=timestamp_sec,
                             best_frame_bgr=best_img,
-                            best_confidence=max(occ.best_confidence, confidence),
+                            best_confidence=occ.best_confidence,
+                            photo=occ.photo,
                             confidences=list(occ.confidences),
                             detected_objects=set(occ.detected_objects),
                             clip_frames=combined_frames,
@@ -499,6 +526,7 @@ class EventRuleEngine:
             end_timestamp_sec=state.last_seen_sec,
             best_frame_bgr=state.best_frame_bgr.copy(),
             best_confidence=state.best_confidence,
+            photo=state.photo,
             confidences=list(state.confidences),
             detected_objects=set(state.detected_objects),
             clip_frames=list(state.candidate_frames)[-self.max_clip_frames :],

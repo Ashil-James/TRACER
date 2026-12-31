@@ -43,6 +43,10 @@ def _row_to_event_response(row: dict) -> EventResponse:
         vlm_caption=row.get("vlm_caption"),
         snapshot_path=row["snapshot_path"],
         clip_path=row.get("clip_path"),
+        crop_url=build_media_url(
+            row.get("crop_path"), "snapshots", settings=settings, require_exists=True
+        ),
+        photo_offset_sec=row.get("photo_offset_sec"),
         thumbnail_url=snap_url,
         snapshot_url=snap_url,
         clip_url=clip_url,

@@ -29,6 +29,8 @@ class EventResponse(BaseModel):
     vlm_caption: Optional[str] = None
     snapshot_path: str
     clip_path: Optional[str] = None
+    crop_url: Optional[str] = None
+    photo_offset_sec: Optional[float] = None
     thumbnail_url: Optional[str] = None
     snapshot_url: Optional[str] = None
     clip_url: Optional[str] = None

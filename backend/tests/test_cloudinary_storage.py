@@ -55,21 +55,23 @@ def test_cloudinary_credential_resolution_variants() -> None:
 
 def test_cloudinary_apt_folder_hierarchy() -> None:
     settings = _make_settings()
-    assert get_video_folder("cam_main_gate", settings) == "tracer/videos/cam_main_gate"
-    assert get_clip_folder("restricted_access", settings) == "tracer/clips/restricted_access"
-    assert get_event_snapshot_folder("loitering", settings) == "tracer/snapshots/events/loitering"
-    assert get_video_thumbnail_folder(settings) == "tracer/snapshots/thumbnails"
+    assert get_video_folder("cam_main_gate", settings) == "tracer/uploads"
+    assert get_clip_folder("restricted_access", settings) == "tracer/clips"
+    assert get_event_snapshot_folder("loitering", settings) == "tracer/snapshots"
+    assert get_video_thumbnail_folder(settings) == "tracer/snapshots"
 
     paths = build_default_folder_paths(settings=settings)
-    assert "tracer" in paths
-    assert "tracer/videos" in paths
-    assert "tracer/videos/cam_main_gate" in paths
-    assert "tracer/clips" in paths
-    assert "tracer/clips/entry" in paths
-    assert "tracer/clips/loitering" in paths
-    assert "tracer/snapshots" in paths
-    assert "tracer/snapshots/thumbnails" in paths
-    assert "tracer/snapshots/events/restricted_access" in paths
+    assert paths == ["tracer", "tracer/uploads", "tracer/clips", "tracer/snapshots"]
+    custom = _make_settings(cloudinary_root_folder="/custom/")
+    assert build_default_folder_paths(["gate"], ["entry"], custom) == [
+        "custom", "custom/uploads", "custom/clips", "custom/snapshots"
+    ]
+    service = CloudinaryStorageService(settings=settings)
+    for mode in ("dynamic", "fixed"):
+        for folder in paths[1:]:
+            params = service._build_upload_params(folder=folder, public_id_name="sample",
+                display_name="sample", api_key="test", api_secret="test", folder_mode=mode)
+            assert params["asset_folder" if mode == "dynamic" else "folder"] == folder
 
 
 def test_cloudinary_signature_matches_spec() -> None:
@@ -96,12 +98,12 @@ def test_cloudinary_folder_creation_and_uploads_with_mock_transport(tmp_path: Pa
             return httpx.Response(200, json={"success": True, "path": folder})
         if path.endswith("/video/upload"):
             body = request.content.decode("latin1", errors="ignore")
-            assert "tracer/videos/cam_main_gate" in body or "tracer/clips/entry" in body
-            if "tracer/clips/entry" in body:
-                folder = "tracer/clips/entry"
+            assert "tracer/uploads" in body or "tracer/clips" in body
+            if "tracer/clips" in body:
+                folder = "tracer/clips"
                 pid = f"{folder}/cam_main_gate_clip_01"
             else:
-                folder = "tracer/videos/cam_main_gate"
+                folder = "tracer/uploads"
                 pid = f"{folder}/vid_123"
             return httpx.Response(
                 200,
@@ -120,9 +122,9 @@ def test_cloudinary_folder_creation_and_uploads_with_mock_transport(tmp_path: Pa
             return httpx.Response(
                 200,
                 json={
-                    "public_id": "tracer/snapshots/thumbnails/thumb_cam_main_gate_vid_123",
-                    "secure_url": "https://res.cloudinary.com/demo_cloud/image/upload/v1/tracer/snapshots/thumbnails/thumb_cam_main_gate_vid_123.jpg",
-                    "asset_folder": "tracer/snapshots/thumbnails",
+                    "public_id": "tracer/snapshots/thumb_cam_main_gate_vid_123",
+                    "secure_url": "https://res.cloudinary.com/demo_cloud/image/upload/v1/tracer/snapshots/thumb_cam_main_gate_vid_123.jpg",
+                    "asset_folder": "tracer/snapshots",
                     "resource_type": "image",
                     "bytes": 64,
                     "format": "jpg",
@@ -143,21 +145,21 @@ def test_cloudinary_folder_creation_and_uploads_with_mock_transport(tmp_path: Pa
     thumb_file.write_bytes(b"\xff\xd8\xff\xd9")
 
     vid_res = service.upload_video(video_file, video_id="vid_123", camera_id="cam_main_gate", title="Gate Cam")
-    assert vid_res.asset_folder == "tracer/videos/cam_main_gate"
+    assert vid_res.asset_folder == "tracer/uploads"
     assert vid_res.secure_url.startswith("https://res.cloudinary.com/demo_cloud/video/upload/")
 
     clip_res = service.upload_event_clip(
         clip_file, event_type="entry", camera_id="cam_main_gate", session_id="sess1234"
     )
-    assert clip_res.asset_folder == "tracer/clips/entry"
-    assert clip_res.public_id == "tracer/clips/entry/cam_main_gate_clip_01"
+    assert clip_res.asset_folder == "tracer/clips"
+    assert clip_res.public_id == "tracer/clips/cam_main_gate_clip_01"
 
     thumb_res = service.upload_video_thumbnail(thumb_file, video_id="vid_123", camera_id="cam_main_gate")
-    assert thumb_res.asset_folder == "tracer/snapshots/thumbnails"
+    assert thumb_res.asset_folder == "tracer/snapshots"
 
     # Folder cache prevents duplicate create_folder calls for same folder
-    service.ensure_folder("tracer/videos/cam_main_gate")
-    folder_posts = [c for c in calls if c["method"] == "POST" and "/folders/tracer/videos/cam_main_gate" in c["url"]]
+    service.ensure_folder("tracer/uploads")
+    folder_posts = [c for c in calls if c["method"] == "POST" and "/folders/tracer/uploads" in c["url"]]
     assert len(folder_posts) == 1
 
     assert service.delete_asset(vid_res.public_id, resource_type="video") is True
@@ -184,9 +186,9 @@ def test_cloudinary_chunked_upload_and_error_handling(tmp_path: Path) -> None:
             return httpx.Response(
                 200,
                 json={
-                    "public_id": "tracer/videos/cam_lobby_01/big_vid",
-                    "secure_url": "https://res.cloudinary.com/demo_cloud/video/upload/v1/tracer/videos/cam_lobby_01/big_vid.mp4",
-                    "asset_folder": "tracer/videos/cam_lobby_01",
+                    "public_id": "tracer/uploads/big_vid",
+                    "secure_url": "https://res.cloudinary.com/demo_cloud/video/upload/v1/tracer/uploads/big_vid.mp4",
+                    "asset_folder": "tracer/uploads",
                     "resource_type": "video",
                     "bytes": 6 * 1024 * 1024,
                     "format": "mp4",
@@ -208,7 +210,7 @@ def test_cloudinary_chunked_upload_and_error_handling(tmp_path: Path) -> None:
     assert chunk_headers[0]["upload_id"] == chunk_headers[1]["upload_id"]
     assert chunk_headers[0]["content_range"] == f"bytes 0-{5 * 1024 * 1024 - 1}/{6 * 1024 * 1024}"
     assert chunk_headers[1]["content_range"] == f"bytes {5 * 1024 * 1024}-{6 * 1024 * 1024 - 1}/{6 * 1024 * 1024}"
-    assert res.asset_folder == "tracer/videos/cam_lobby_01"
+    assert res.asset_folder == "tracer/uploads"
 
     missing = tmp_path / "missing.mp4"
     with pytest.raises(CloudinaryStorageError):

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 import logging
 
 from fastapi import APIRouter, FastAPI
@@ -11,7 +11,7 @@ from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.database.connection import close_pool, init_pool
 from app.database.migrations import apply_migrations
-from app.database.repositories import cameras_repo
+from app.services.events.pipeline import VideoProcessingPipeline
 from app.services.storage.cloudinary_storage import get_cloudinary_service
 from app.services.storage.media_storage import ensure_storage_directories
 from app.workers.video_worker import VideoWorker
@@ -34,30 +34,31 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     setup_logging(settings.log_level)
     ensure_storage_directories(settings)
-    init_pool(settings)
+    with ExitStack() as stack:
+        init_pool(settings)
+        stack.callback(close_pool)
 
-    if settings.run_migrations_on_startup:
-        apply_migrations(settings)
+        if settings.run_migrations_on_startup:
+            apply_migrations(settings)
 
-    cloudinary_service = get_cloudinary_service(settings)
-    if cloudinary_service.is_enabled:
-        try:
-            camera_ids = [row["camera_id"] for row in cameras_repo.list_cameras()]
-            cloudinary_service.ensure_default_folders(camera_ids=camera_ids or None)
-            logger.info("Cloudinary folders initialized (%s).", settings.cloudinary_root_folder)
-        except Exception as exc:
-            logger.warning("Cloudinary folder initialization failed on startup: %s", exc)
+        cloudinary_service = get_cloudinary_service(settings)
+        stack.callback(cloudinary_service.close)
+        app.state.cloudinary = cloudinary_service
+        if cloudinary_service.is_enabled:
+            try:
+                cloudinary_service.ensure_default_folders()
+                logger.info("Cloudinary folders initialized (%s).", settings.cloudinary_root_folder)
+            except Exception as exc:
+                logger.warning("Cloudinary folder initialization failed on startup: %s", exc)
 
-    worker = VideoWorker(settings=settings)
-    app.state.video_worker = worker
-    worker.start()
-
-    logger.info("%s ready.", settings.app_name)
-    try:
+        pipeline = VideoProcessingPipeline(settings=settings, cloudinary_service=cloudinary_service)
+        worker = VideoWorker(settings=settings, pipeline=pipeline)
+        app.state.video_worker = worker
+        # Drain the worker before closing its shared HTTP and database pools.
+        stack.callback(worker.stop, timeout_sec=None)
+        worker.start()
+        logger.info("%s ready.", settings.app_name)
         yield
-    finally:
-        worker.stop()
-        close_pool()
 
 
 def create_app() -> FastAPI:

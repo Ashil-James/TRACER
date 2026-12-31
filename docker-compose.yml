@@ -16,6 +16,8 @@ services:
       - ./db/migrations/001_pipeline_a.sql:/docker-entrypoint-initdb.d/03_pipeline_a.sql
       - ./db/migrations/002_cloudinary_media.sql:/docker-entrypoint-initdb.d/04_cloudinary_media.sql
       - ./db/migrations/003_object_tracks.sql:/docker-entrypoint-initdb.d/05_object_tracks.sql
+      - ./db/migrations/004_event_crops.sql:/docker-entrypoint-initdb.d/06_event_crops.sql
+      - ./db/migrations/005_track_appearance.sql:/docker-entrypoint-initdb.d/07_track_appearance.sql
 
 volumes:
   tracer_pgdata:

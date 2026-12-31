@@ -14,7 +14,6 @@ from app.services.storage.cloudinary_storage import (
     CloudinaryStorageError,
     CloudinaryStorageService,
     CloudinaryUploadResult,
-    get_cloudinary_service,
 )
 from app.services.storage.media_storage import (
     PayloadTooLargeError,
@@ -180,7 +179,7 @@ async def upload_video(
     effective_title = (title or "").strip() or Path(original_filename).stem
     file_format = Path(original_filename).suffix.lstrip(".").upper() or "MP4"
 
-    cloudinary_service = get_cloudinary_service(settings)
+    cloudinary_service = request.app.state.cloudinary
     video_cld: Optional[CloudinaryUploadResult] = None
     thumb_cld: Optional[CloudinaryUploadResult] = None
 
@@ -339,7 +338,12 @@ def get_video_tracks(video_id: str) -> list[dict]:
         raise HTTPException(status_code=404, detail="Video or processing job not found.")
     if _track_counts(job) is None or not job.get("session_id"):
         raise HTTPException(status_code=409, detail="This video has no completed track index.")
-    return tracks_repo.list_tracks(job["session_id"])
+    tracks = tracks_repo.list_tracks(job["session_id"])
+    for track in tracks:
+        track["best_crop_url"] = build_media_url(
+            track.pop("best_crop_path", None), "snapshots", require_exists=True
+        )
+    return tracks
 
 
 @router.get("/{video_id}", response_model=VideoDetailResponse)
@@ -355,7 +359,7 @@ def get_video(video_id: str) -> VideoDetailResponse:
 
 
 @router.delete("/{video_id}")
-def delete_video(video_id: str) -> dict:
+def delete_video(video_id: str, request: Request) -> dict:
     valid_id = _validate_uuid(video_id, "video_id")
     deleted = videos_repo.delete_video_by_id(valid_id)
     if not deleted:
@@ -365,7 +369,7 @@ def delete_video(video_id: str) -> dict:
         )
 
     settings = get_settings()
-    cloudinary_service = get_cloudinary_service(settings)
+    cloudinary_service = request.app.state.cloudinary
     video_info = deleted["video"]
     for raw in (video_info.get("storage_path"), video_info.get("thumbnail_path")):
         resolved = resolve_stored_path(raw, settings)
@@ -380,7 +384,7 @@ def delete_video(video_id: str) -> dict:
             )
 
     for media in deleted["event_media"]:
-        for raw in (media.get("snapshot_path"), media.get("clip_path")):
+        for raw in (media.get("crop_path"), media.get("snapshot_path"), media.get("clip_path")):
             resolved = resolve_stored_path(raw, settings)
             remove_file_quietly(resolved)
         if cloudinary_service.is_enabled:

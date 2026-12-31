@@ -64,3 +64,16 @@ test('reports all results even when the preview is limited and groups repeated p
   assert.match(answer.content, /2 people/)
   assert.equal(answer.results.length, 12)
 })
+
+test('appearance and carried items match a single track without counting carriers as bags', () => {
+  const video = { ...videos[0], track_counts: { person: 1, backpack: 1 } }
+  const tracks = [
+    { local_track_id: 1, class_name: 'person', first_seen_sec: 1, carried_items: ['backpack'],
+      vlm_caption: 'man in green shirt', best_crop_url: '/crop.jpg' },
+    { local_track_id: 2, class_name: 'backpack', first_seen_sec: 2 },
+  ]
+  assert.equal(canSearchTracks('man in green shirt', video), true)
+  assert.equal(trackMatches('man in green shirt', video, tracks)[0].thumbnail_url, '/crop.jpg')
+  assert.equal(trackMatches('person carrying a bag', video, tracks).length, 1)
+  assert.deepEqual(trackMatches('bags', video, tracks).map(t => t.primary_class), ['backpack'])
+})

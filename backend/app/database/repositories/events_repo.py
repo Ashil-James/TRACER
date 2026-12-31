@@ -25,6 +25,8 @@ def insert_event(
     clip_path: Optional[str] = None,
     video_offset_start_sec: Optional[float] = None,
     video_offset_end_sec: Optional[float] = None,
+    crop_path: Optional[str] = None,
+    photo_offset_sec: Optional[float] = None,
     snapshot_cloudinary_url: Optional[str] = None,
     snapshot_cloudinary_public_id: Optional[str] = None,
     clip_cloudinary_url: Optional[str] = None,
@@ -65,6 +67,7 @@ def insert_event(
             caption_embedding,
             video_offset_start_sec,
             video_offset_end_sec,
+            crop_path, photo_offset_sec,
             snapshot_cloudinary_url,
             snapshot_cloudinary_public_id,
             clip_cloudinary_url,
@@ -75,6 +78,7 @@ def insert_event(
             %s, %s::uuid, %s, %s, %s,
             %s, %s, %s::text[], %s, NULL,
             %s, %s, NULL, NULL, %s, %s,
+            %s, %s,
             %s, %s, %s, %s, %s
         )
         RETURNING
@@ -94,6 +98,7 @@ def insert_event(
             clip_path,
             video_offset_start_sec,
             video_offset_end_sec,
+            crop_path, photo_offset_sec,
             snapshot_cloudinary_url,
             snapshot_cloudinary_public_id,
             clip_cloudinary_url,
@@ -117,6 +122,7 @@ def insert_event(
                 clip_path,
                 video_offset_start_sec,
                 video_offset_end_sec,
+                crop_path, photo_offset_sec,
                 snapshot_cloudinary_url,
                 snapshot_cloudinary_public_id,
                 clip_cloudinary_url,
@@ -162,6 +168,7 @@ _EVENT_SELECT_JOIN = """
         e.confidence,
         e.vlm_caption,
         e.snapshot_path,
+        e.crop_path, e.photo_offset_sec,
         e.clip_path,
         e.snapshot_cloudinary_url,
         e.snapshot_cloudinary_public_id,

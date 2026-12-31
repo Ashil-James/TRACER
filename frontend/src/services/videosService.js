@@ -49,7 +49,7 @@ export async function getVideoById(videoId) {
 
 export async function getVideoTracks(videoId, signal) {
   const { data } = await apiClient.get(ENDPOINTS.videoTracks(videoId), { signal })
-  return data
+  return data.map((t) => ({ ...t, best_crop_url: resolveMediaUrl(t.best_crop_url) }))
 }
 
 export async function reprocessVideo(videoId) {

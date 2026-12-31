@@ -11,6 +11,8 @@ import cv2
 import numpy as np
 import supervision as sv
 
+from app.services.tracking.edge_returns import EdgeReturns
+from app.services.tracking.recovery import IdentityRecovery
 from app.services.detection.yolo_detector import DetectionItem, FrameDetections, tracking_group
 
 _BACKEND_DIR = Path(__file__).resolve().parents[3]
@@ -141,6 +143,7 @@ class BoTSORTSessionTracker:
         track_low_threshold: float = 0.1,
         track_buffer_steps: int = 15,
         match_threshold: float = 0.8,
+        track_recovery_sec: float = 20.0,
         track_lost_buffer_sec: float = 3.0,
         object_association_iou: float = 0.05,
     ) -> None:
@@ -150,6 +153,7 @@ class BoTSORTSessionTracker:
         self.match_threshold = float(match_threshold)
         self.object_association_iou = float(object_association_iou)
         self.track_lost_buffer_sec = float(track_lost_buffer_sec)
+        self.track_recovery_sec = track_recovery_sec
         self.reset()
 
     def _create_tracker(self) -> BOTSORT:
@@ -163,7 +167,8 @@ class BoTSORTSessionTracker:
             gmc_method="sparseOptFlow",
             proximity_thresh=0.5,
             appearance_thresh=0.8,
-            with_reid=False,  # Session recovery already checks appearance.
+            with_reid=True,
+            model="auto",
         )
         return BOTSORT(args)
 
@@ -171,8 +176,14 @@ class BoTSORTSessionTracker:
         """Reset tracker state cleanly between sessions."""
         self._trackers: Dict[str, BOTSORT] = {}
         self._identities: Dict[Tuple[str, int], _Identity] = {}
+        self.edge_returns = EdgeReturns(self.track_recovery_sec)
+        self.recovery = IdentityRecovery(self.track_recovery_sec)
         self._next_id = 1
         self._step = 0
+
+    @property
+    def has_live_identities(self) -> bool:
+        return bool(self._identities)
 
     def _recover(
         self, item: DetectionItem, color: Optional[np.ndarray], visible: set[Tuple[str, int]]
@@ -200,7 +211,7 @@ class BoTSORTSessionTracker:
         *,
         timestamp_sec: Optional[float] = None,
     ) -> TrackedFrameResult:
-        # BoT-SORT associates solely by geometry. Separate unrelated classes so a
+        # Keep appearance and geometry matching within each group so a
         # bicycle, bag or vehicle cannot take over the track of a person.
         self._step += 1
         now = self._step if timestamp_sec is None else timestamp_sec
@@ -208,6 +219,13 @@ class BoTSORTSessionTracker:
         self._identities = {
             key: state for key, state in self._identities.items() if now - state.last_seen <= lifetime
         }
+        recover = timestamp_sec is not None and self.track_recovery_sec > lifetime
+        if recover:
+            self.recovery.expire({s.track_id for s in self._identities.values()}, now)
+        # Never carry stale Kalman velocities across idle gaps. Preserve the
+        # session ID counter so new arrivals cannot reuse earlier public IDs.
+        if not self._identities:
+            self._trackers.clear()
         grouped: Dict[str, List[DetectionItem]] = defaultdict(list)
         for item in detections.items:
             group = tracking_group(item.class_name)
@@ -220,9 +238,14 @@ class BoTSORTSessionTracker:
         for group, tracker in self._trackers.items():
             current = FrameDetections.from_items(grouped[group])
             boxes = _TrackerBoxes(current.xyxy, current.confidence, current.class_id)
-            for row in tracker.update(boxes, img=frame_bgr):
+            # Preserve detection order within each class group. Synthetic or
+            # externally supplied boxes may have no detector features.
+            features = [item.feature for item in current.items]
+            feats = np.stack(features) if features and all(f is not None for f in features) else None
+            for row in tracker.update(boxes, img=frame_bgr, feats=feats):
                 observations[(group, int(row[4]))] = current.items[int(row[7])]
 
+        appearances = []
         visible = set(observations)
         tracks: List[TrackedObject] = []
         for key, item in observations.items():
@@ -253,6 +276,8 @@ class BoTSORTSessionTracker:
             state.box = item.bbox_xyxy
             if strong:
                 state.observe_label(item)
+                if recover:
+                    appearances.append((state.track_id, item, color, state.strong_hits))
                 if color is not None:
                     state.color = color if state.color is None else 0.75 * state.color + 0.25 * color
 
@@ -268,6 +293,10 @@ class BoTSORTSessionTracker:
                 is_strong=strong,
             ))
 
+        if recover:
+            self.edge_returns.observe(now, frame_bgr, appearances)
+        if appearances:
+            self.recovery.observe(appearances, now)
         if not tracks:
             return TrackedFrameResult(tracks=[], sv_detections=sv.Detections.empty())
 

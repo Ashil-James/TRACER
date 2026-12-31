@@ -32,6 +32,7 @@ from app.services.storage.media_storage import (
     resolve_stored_path,
     to_db_relative_path,
 )
+from app.services.tracking.evidence import TrackEvidence
 from app.services.tracking.botsort_tracker import BoTSORTSessionTracker
 from app.services.video.clip_buffer import (
     RollingFrameBuffer,
@@ -40,6 +41,7 @@ from app.services.video.clip_buffer import (
     write_snapshot_jpeg,
 )
 from app.services.video.motion import MotionFilter
+from app.services.video.sampling import InferenceSchedule, VideoClock
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +128,8 @@ class VideoProcessingPipeline:
                 clip_res.codec,
             )
 
-        # 3. Upload snapshot & clip to Cloudinary into apt event-type subfolders
+        # 3. Upload snapshot & clip to Cloudinary into the snapshots and clips folders
+        crop_path = snap_path.with_name("crop_" + snap_filename) if evt.photo else None
         snap_cld: Optional[CloudinaryUploadResult] = None
         clip_cld: Optional[CloudinaryUploadResult] = None
         start_ts = base_timestamp + timedelta(seconds=float(evt.start_timestamp_sec))
@@ -148,6 +151,10 @@ class VideoProcessingPipeline:
                         session_id=session_id,
                     )
 
+            # Close-ups stay on the local media volume.
+            if crop_path is not None:
+                write_snapshot_jpeg(evt.photo.crop(evt.best_frame_bgr), crop_path,
+                                    jpeg_quality=self.settings.jpeg_quality)
             inserted = events_repo.insert_event(
                 camera_id=camera_id,
                 session_id=session_id,
@@ -159,6 +166,8 @@ class VideoProcessingPipeline:
                 detected_objects=evt.sorted_objects,
                 confidence=evt.summary_confidence,
                 snapshot_path=to_db_relative_path(snap_path),
+                crop_path=to_db_relative_path(crop_path) if crop_path else None,
+                photo_offset_sec=round(evt.photo.seconds, 3) if evt.photo else None,
                 clip_path=clip_rel_path,
                 video_offset_start_sec=round(float(evt.start_timestamp_sec), 3),
                 video_offset_end_sec=round(float(max(evt.start_timestamp_sec, evt.end_timestamp_sec)), 3),
@@ -173,6 +182,8 @@ class VideoProcessingPipeline:
                 ),
             )
         except Exception:
+            if crop_path is not None:
+                remove_file_quietly(crop_path)
             self.cloudinary.cleanup_results((snap_cld, clip_cld))
             raise
 
@@ -233,6 +244,8 @@ class VideoProcessingPipeline:
 
         cap: Optional[cv2.VideoCapture] = None
         tracker: Optional[BoTSORTSessionTracker] = None
+        evidence = TrackEvidence(self.settings.snapshots_path, self.settings.jpeg_quality)
+        evidence_committed = False
 
         frames_read = 0
         frames_selected = 0
@@ -254,27 +267,18 @@ class VideoProcessingPipeline:
                 morph_kernel_size=self.settings.motion_morph_kernel_size,
             )
 
-            sample_fps = max(0.5, float(self.settings.inference_sample_fps))
-            heartbeat_fps = max(0.2, min(sample_fps, float(self.settings.stationary_heartbeat_fps)))
-            motion_stride = max(1, int(round(fps / sample_fps)))
-            heartbeat_stride = max(motion_stride, int(round(fps / heartbeat_fps)))
-            idle_anchor_stride = (
-                max(heartbeat_stride, int(round(fps * self.settings.idle_anchor_check_sec)))
-                if self.settings.idle_anchor_check_sec > 0
-                else 0
+            clock = VideoClock(fps)
+            schedule = InferenceSchedule(
+                fps, self.settings.inference_sample_fps, self.settings.idle_anchor_check_sec
             )
-
-            effective_track_hz = fps / motion_stride
-            # Allow a stationary subject to survive until the next scheduled sample.
-            lost_sec = max(self.settings.track_lost_buffer_sec, heartbeat_stride / fps)
-            track_buffer_steps = max(
-                5, int(round(effective_track_hz * lost_sec)),
-            )
+            lost_sec = max(self.settings.track_lost_buffer_sec, schedule.period)
+            track_buffer_steps = max(5, round(lost_sec / schedule.period))
 
             tracker = BoTSORTSessionTracker(
                 track_activation_threshold=self.activation_threshold,
                 track_low_threshold=self.low_threshold,
                 track_lost_buffer_sec=lost_sec,
+                track_recovery_sec=self.settings.track_recovery_sec,
                 track_buffer_steps=track_buffer_steps,
                 match_threshold=self.settings.track_min_matching_threshold,
                 object_association_iou=self.settings.object_association_iou_threshold,
@@ -298,11 +302,14 @@ class VideoProcessingPipeline:
                 jpeg_quality=self.settings.jpeg_quality,
             )
 
+            def save_track(track):
+                key = tracker.recovery.identity(track.track_id)
+                tracks_repo.insert_track(session_id, key, track.primary_class, track.samples)
+                evidence.record(key, track)
+
             rule_engine = EventRuleEngine(
                 session_id=session_id,
-                on_track_finalized=lambda track: tracks_repo.insert_track(
-                    session_id, track.track_id, track.primary_class, track.samples
-                ),
+                on_track_finalized=save_track,
                 zones=zones_runtime,
                 rolling_buffer=rolling_buffer,
                 loitering_duration_sec=self.settings.loitering_duration_sec,
@@ -319,7 +326,6 @@ class VideoProcessingPipeline:
                 ),
             )
 
-            last_inference_frame_idx = -10**9
             last_timestamp_sec = 0.0
 
             while True:
@@ -334,29 +340,18 @@ class VideoProcessingPipeline:
 
                 frame_idx = frames_read
                 frames_read += 1
-                timestamp_sec = frame_idx / fps
+                timestamp_sec = clock.advance(cap.get(cv2.CAP_PROP_POS_MSEC))
                 last_timestamp_sec = timestamp_sec
 
                 buffered_frame = rolling_buffer.append(frame_bgr, frame_idx=frame_idx, timestamp_sec=timestamp_sec)
                 rule_engine.append_frame_to_buffers(buffered_frame)
 
                 motion_res = motion_filter.apply(frame_bgr)
-                has_active_state = rule_engine.has_active_tracks_or_events()
-                frames_since_infer = frame_idx - last_inference_frame_idx
-
-                should_infer = False
-                if frame_idx == 0 or motion_res.is_warmup:
-                    should_infer = (frame_idx % motion_stride == 0)
-                elif motion_res.has_motion:
-                    should_infer = frames_since_infer >= motion_stride
-                elif has_active_state:
-                    # Keep updating BoT-SORT & loitering timers when subject becomes stationary
-                    should_infer = frames_since_infer >= heartbeat_stride
-                elif idle_anchor_stride > 0 and frames_since_infer >= idle_anchor_stride:
-                    should_infer = True
-
-                if should_infer:
-                    last_inference_frame_idx = frame_idx
+                if schedule.due(
+                    timestamp_sec,
+                    motion=motion_res.has_motion,
+                    active=tracker.has_live_identities or rule_engine.has_active_tracks_or_events(),
+                ):
                     frames_selected += 1
                     detections = self.detector.detect(frame_bgr)
                     tracked = tracker.update(detections, frame_bgr=frame_bgr, timestamp_sec=timestamp_sec)
@@ -381,6 +376,7 @@ class VideoProcessingPipeline:
                     frames_skipped += 1
 
                 for ready_evt in rule_engine.pop_ready_events(timestamp_sec):
+                    ready_evt.local_track_id = tracker.recovery.identity(ready_evt.local_track_id)
                     self._persist_event(
                         evt=ready_evt,
                         camera_id=camera_id,
@@ -404,6 +400,7 @@ class VideoProcessingPipeline:
 
             # End-of-video flush of all active events & general activity tracks
             for final_evt in rule_engine.finalize_all(last_timestamp_sec):
+                final_evt.local_track_id = tracker.recovery.identity(final_evt.local_track_id)
                 self._persist_event(
                     evt=final_evt,
                     camera_id=camera_id,
@@ -413,6 +410,8 @@ class VideoProcessingPipeline:
                 )
                 events_detected += 1
 
+            tracks_repo.finalize_ids(session_id, tracker.edge_returns.links(tracker.recovery.identity), evidence)
+            evidence_committed = True
             jobs_repo.mark_job_completed(
                 job_id,
                 frames_read=frames_read,
@@ -462,6 +461,7 @@ class VideoProcessingPipeline:
             )
             raise
         finally:
+            evidence.cleanup(evidence_committed)
             if cap is not None:
                 cap.release()
             if tracker is not None:

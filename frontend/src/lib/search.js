@@ -77,12 +77,23 @@ export function matchEvents(query, events, videos, camera = 'all', videoId = nul
 export function canSearchTracks(query, video) {
   if (!video?.track_counts || overview(query)) return false
   const terms = termsFor(query)
-  return terms.length > 0 && Object.keys(video.track_counts).some((name) => matches(terms, name))
+  return terms.length > 0 && !terms.some((t) =>
+    ['entry', 'exit', 'loitering', 'restricted', 'access', 'after', 'before', 'between'].includes(t))
 }
 
 export function trackMatches(query, video, tracks) {
+  const terms = termsFor(query)
+  const classOnly = tracks.some((t) => matches(terms, t.class_name)) ||
+    ['bag', 'backpack', 'handbag', 'suitcase', 'laptop', 'bottle', 'cell phone']
+      .some((name) => matches(terms, name))
   return tracks
-    .filter((t) => matches(termsFor(query), t.class_name))
+    .filter((t) => {
+      if (classOnly) return matches(terms, t.class_name)
+      const items = t.carried_items || []
+      return matches(terms, [
+        t.class_name, t.vlm_caption, ...(items.length ? ['carrying', ...items] : []),
+      ].join(' '))
+    })
     .map((t) => ({
       event_id: 'track-' + t.local_track_id,
       video_id: video.video_id,
@@ -90,6 +101,7 @@ export function trackMatches(query, video, tracks) {
       video_title: video.title,
       camera_name: video.camera_name,
       timestamp_sec: t.first_seen_sec,
+      thumbnail_url: t.best_crop_url,
       event_type: 'first_seen',
       session_id: video.session_id,
     }))

@@ -9,6 +9,7 @@ from app.services.events.rule_engine import EventRuleEngine
 from app.services.events.zones import parse_camera_zones
 from app.services.tracking.botsort_tracker import BoTSORTSessionTracker, TrackedObject
 from app.services.video.clip_buffer import RollingFrameBuffer
+from app.services.video.sampling import InferenceSchedule, VideoClock
 
 
 def detections(*items):
@@ -147,3 +148,79 @@ def test_one_person_can_trigger_multiple_events_but_only_one_track_is_indexed():
     assert not any(e.local_track_id == 2 or e.event_type == "loitering" for e in events)
     assert [(s.track_id, s.primary_class) for s in stored] == [(1, "person"), (3, "backpack"), (4, "person")]
     assert len(stored[0].samples) == 4
+
+
+def test_cadence_does_not_drift_or_exceed_source_rate():
+    for fps in (5, 8, 9, 10, 25, 29.97, 30, 60):
+        schedule = InferenceSchedule(fps, 8, 2)
+        times = [i / fps for i in range(round(10 * fps))
+                 if schedule.due(i / fps, motion=False, active=True)]
+        assert len(times) == min(80, int(10 * fps))
+        assert all(abs(t - i * schedule.period) < 1 / fps for i, t in enumerate(times))
+
+
+def test_idle_wakeup_short_motion_and_no_catchup():
+    schedule = InferenceSchedule(30, 8, 2)
+    assert schedule.due(0, motion=False, active=False)
+    assert not schedule.due(.03, motion=True, active=False)
+    assert schedule.due(.133, motion=False, active=False)
+    assert not schedule.due(2, motion=False, active=False)
+    assert schedule.due(2.14, motion=False, active=False)
+    assert schedule.due(3, motion=True, active=False)
+    assert not schedule.due(3.03, motion=True, active=True)
+    assert schedule.due(3.13, motion=False, active=True)
+
+
+def test_video_clock_uses_relative_pts_and_falls_back_on_invalid_values():
+    clock = VideoClock(25)
+    values = [clock.advance(t) for t in (500, 550, 550, float('nan'), 680)]
+    assert np.allclose(values, [0, .05, .09, .13, .18])
+
+
+def test_tracking_across_stop_restart_occlusion_and_idle():
+    schedule = InferenceSchedule(30, 8, 2)
+    tracker = BoTSORTSessionTracker(track_lost_buffer_sec=1, track_buffer_steps=8)
+    seen = []
+    updates = []
+    for i in range(181):
+        t = i / 30
+        if not schedule.due(t, motion=t < 1 or t >= 6, active=tracker.has_live_identities):
+            continue
+        updates.append(i)
+        x = 10 + 100 * (min(t, 1) + max(0, t - 2))
+        visible = (t < 3 and not 1.4 < t < 1.6) or t >= 6
+        boxes = detections(person(x)) if visible else detections()
+        result = tracker.update(boxes, timestamp_sec=t)
+        seen.extend((t, item.track_id) for item in result.tracks)
+    assert len([i for i in updates if i < 90]) == 24
+    assert not any(125 < i < 170 for i in updates)
+    assert {key for t, key in seen if t < 3} == {1}
+    assert any(2.8 < t < 3 for t, key in seen)
+    assert seen[-1] == (6, 2)
+
+
+def test_native_reid_preserves_box_order_and_changes_match_cost():
+    result = SimpleNamespace(
+        names={0: "person", 2: "car"},
+        boxes=SimpleNamespace(
+            xyxy=np.array([[100, 10, 140, 110], [10, 10, 50, 110], [200, 10, 280, 90]]),
+            conf=np.array([.65, .95, .8]),
+            cls=np.array([0, 0, 2]),
+        ),
+        feats=np.eye(3, dtype=np.float32),
+    )
+    tracker = BoTSORTSessionTracker()
+    detector = YoloDetector(allowed_classes={"person", "car"})
+    tracker.update(detector.parse_ultralytics_result(result))
+    group = next(g for g in tracker._trackers.values() if len(g.tracked_stracks) == 2)
+    first, second = group.tracked_stracks
+    np.testing.assert_allclose(first.smooth_feat, result.feats[1])
+    np.testing.assert_allclose(second.smooth_feat, result.feats[0])
+    # Equal geometry, different appearance. Only the matching feature lowers cost.
+    from copy import deepcopy
+    candidate = deepcopy(first)
+    candidate.mean[0] += 6
+    other = deepcopy(candidate)
+    other.curr_feat = second.curr_feat
+    costs = group.get_dists([first], [candidate, other])
+    assert costs[0, 0] < costs[0, 1]

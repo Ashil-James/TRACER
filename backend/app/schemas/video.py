@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class VideoUploadResponse(BaseModel):
@@ -87,6 +87,13 @@ class VideoDetailResponse(BaseModel):
 
 
 class ObjectTrackResponse(BaseModel):
+    session_id: str
+    camera_id: str
+    video_id: Optional[str] = None
+    best_crop_url: Optional[str] = None
+    best_timestamp_sec: Optional[float] = None
+    carried_items: list[str] = Field(default_factory=list)
+    vlm_caption: Optional[str] = None
     local_track_id: int
     class_name: str
     first_seen_sec: float
