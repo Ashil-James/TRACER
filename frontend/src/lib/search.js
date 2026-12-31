@@ -21,8 +21,9 @@ const equivalent = {
   exiting: 'exit',
   exited: 'exit',
   exits: 'exit',
-  bikes: 'bicycle',
-  bike: 'bicycle',
+  bikes: 'bike',
+  motorbike: 'motorcycle',
+  motorbikes: 'motorcycle',
   bags: 'bag',
   loiter: 'loitering',
   loitered: 'loitering',
@@ -44,6 +45,7 @@ const overview = (query) =>
 function matches(terms, text) {
   const tokens = new Set(words(text))
   if (['truck', 'bus', 'car', 'motorcycle'].some((w) => tokens.has(w))) tokens.add('vehicle')
+  if (tokens.has('motorcycle') || tokens.has('bicycle')) tokens.add('bike')
   if (tokens.has('backpack') || tokens.has('handbag')) tokens.add('bag')
   return terms.every((w) => tokens.has(w))
 }

@@ -92,3 +92,12 @@ test('carrying search jumps to shared motion and ignores proximity alone', () =>
   assert.match(answerFor(search(), true).content, /possible carrying/)
   assert.equal(trackMatches('person', videos[0], [track])[0].timestamp_sec, 1)
 })
+
+test('bike finds motorbikes and bicycles while explicit labels stay distinct', () => {
+  const tracks = ['motorcycle', 'bicycle', 'car'].map((class_name, local_track_id) =>
+    ({ class_name, local_track_id, first_seen_sec: 0 }))
+  const names = query => trackMatches(query, videos[0], tracks).map(t => t.primary_class)
+  assert.deepEqual(names('bikes'), ['motorcycle', 'bicycle'])
+  assert.deepEqual(names('motorbike'), ['motorcycle'])
+  assert.deepEqual(names('bicycle'), ['bicycle'])
+})

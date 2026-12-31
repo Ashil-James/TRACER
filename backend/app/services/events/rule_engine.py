@@ -225,7 +225,8 @@ class EventRuleEngine:
             else:
                 state.last_seen_sec = timestamp_sec
                 state.detection_count += int(obj.is_strong)
-                state.confidences.append(obj.confidence)
+                if obj.template_score is None:
+                    state.confidences.append(obj.confidence)
                 if state.primary_class == "person":
                     state.detected_objects.update(obj.associated_classes)
                 elif not state.has_specific_event:
@@ -240,7 +241,11 @@ class EventRuleEngine:
             if self.on_track_finalized is not None:
                 left, top, right, bottom = map(round, obj.bbox_xyxy)
                 state.samples.append((round(timestamp_sec, 3), left, top, right, bottom))
-                state.observations.append((buffered_frame.frame_idx, float(obj.confidence), bool(obj.is_strong), obj.resume))
+                observation = (buffered_frame.frame_idx, float(obj.confidence), bool(obj.is_strong), obj.resume)
+                if obj.template_score is not None:
+                    observation = (buffered_frame.frame_idx, None, False, obj.resume,
+                                   {"template_score": obj.template_score})
+                state.observations.append(observation)
                 if photo and obj.is_strong:
                     retain_view(state.views, photo, buffered_frame.frame_idx, frame_bgr)
 

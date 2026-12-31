@@ -19,6 +19,7 @@ from app.database.repositories import (
     videos_repo,
 )
 from app.services.detection.yolo_detector import YoloDetector
+from app.services.detection.detail import SmallObjectDetail
 from app.services.events.rule_engine import ActiveEvent, EventRuleEngine
 from app.services.events.zones import parse_camera_zones
 from app.services.storage.cloudinary_storage import (
@@ -331,6 +332,16 @@ class VideoProcessingPipeline:
                 ),
             )
 
+            detail = None
+            enabled = self.settings.small_object_detail_enabled
+            if enabled is None:
+                enabled = self.settings.motorcycle_detail_enabled
+            if enabled and isinstance(self.detector, YoloDetector):
+                detail = SmallObjectDetail(
+                    self.detector, self.activation_threshold, self.low_threshold,
+                    self.settings.small_object_scan_interval_sec or self.settings.motorcycle_scan_interval_sec,
+                    budget=self.settings.small_object_tile_budget,
+                )
             last_timestamp_sec = 0.0
 
             while True:
@@ -359,6 +370,8 @@ class VideoProcessingPipeline:
                 ):
                     frames_selected += 1
                     detections = self.detector.detect(frame_bgr)
+                    if detail:
+                        detections = detail.refine(frame_bgr, detections, timestamp_sec)
                     tracked = tracker.update(detections, frame_bgr=frame_bgr, timestamp_sec=timestamp_sec)
                     # Keep weak matches in the tracker, but don't consume a line
                     # crossing or start a zone event until the next strong box.

@@ -27,3 +27,19 @@ Use one annotation file per recording. Copy the structure in [the example](tests
 - `GET /api/videos/{video_id}/tracklets` returns source segments before appearance and edge-return merges. Each sample has a parallel observation `[source_frame, confidence, strong, resume]`. Short gaps within a segment include tracker or geometry resume metadata. A link on a segment describes its proposed predecessor and acceptance. Add `?exclude_link=8` to preview removing the incoming link on segment 8. Repeat the parameter for more exclusions. Preview IDs are recomputed without changing published IDs or events. Short tracker resumes remain inside their segment.
 - Job status and video details include `coverage`. A missing tail beyond 0.5% of expected frames or duration, with a one-frame floor and one-second cap, fails the job. Smaller discrepancies can return a warning. Estimates rely on container metadata and decoded timestamps. Media already truncated before upload may have internally consistent metadata.
 - Event `clip_start_sec` and `clip_end_sec` describe the first and last source frames in the preview. If `clip_truncated` is true, use `source_video_url` with `timestamp_sec` and `end_timestamp_sec` for the full event. The preview length cap still applies. Keep the original video and the local snapshots volume available.
+
+## Small and distant objects
+
+The detail pass reuses one set of overlapping crops for every enabled YOLO class. Each scan checks a row near the horizon and one rotating row, up to 24 crops in batches of six. Between scans, a weak small detection anywhere in the frame can request a closer look if the follow-up budget allows. The full frame keeps its original inference cadence and confidence thresholds. Very small inputs with a short side below roughly 280 pixels use full-frame detection alone.
+
+The following settings apply to new processing sessions. Restart the backend after changing them. Reprocess an existing recording to replace its published results.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `SMALL_OBJECT_DETAIL_ENABLED` | true | Enable the shared pass |
+| `SMALL_OBJECT_SCAN_INTERVAL_SEC` | 6 | Seconds of video between discovery scans |
+| `SMALL_OBJECT_TILE_BUDGET` | 1 | Maximum follow-up crops per inference, shared across classes, from 1 to 8 |
+
+The older motorcycle enable and interval settings supply defaults if the new settings are absent. A larger budget can help busy scenes and costs more inference time. A shorter scan interval helps brief appearances. An object without a full-frame detection may leave before the rotating scan reaches it.
+
+After three strong detections, a local template match may support an existing track for up to 2.5 seconds from the most recent detector match. These observations carry null detector confidence, a false strong flag and a fifth field with `template_score`. They cannot confirm a new identity or trigger a zone crossing. Compare results with and without this pass using the session benchmark. Raw detector mode measures full-frame YOLO alone.

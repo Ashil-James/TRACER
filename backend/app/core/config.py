@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     yolo_confidence_threshold: float = Field(default=0.35, gt=0, le=1)
     yolo_iou_threshold: float = 0.60
     yolo_image_size: int = 960
+    # The old motorcycle keys remain valid in existing deployments.
+    motorcycle_detail_enabled: bool = True
+    motorcycle_scan_interval_sec: float = Field(default=6., gt=0)
+    small_object_detail_enabled: bool | None = None
+    small_object_scan_interval_sec: float | None = Field(default=None, gt=0)
+    small_object_tile_budget: int = Field(default=1, ge=1, le=8)
     yolo_allowed_classes: str = (
         "person,bicycle,car,motorcycle,bus,truck,"
         "backpack,handbag,suitcase,bottle,laptop,cell phone"

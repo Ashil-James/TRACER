@@ -90,6 +90,7 @@ class TrackedObject:
     associated_classes: List[str] = field(default_factory=list)
     is_strong: bool = True
     resume: Optional[dict] = None
+    template_score: Optional[float] = None
 
 
 @dataclass
@@ -253,7 +254,7 @@ class BoTSORTSessionTracker:
         tracks: List[TrackedObject] = []
         for key, item in observations.items():
             state = self._identities.get(key)
-            strong = item.confidence >= self.track_activation_threshold
+            strong = item.template_score is None and item.confidence >= self.track_activation_threshold
             color = _center_color(frame_bgr, item.bbox_xyxy) if strong else None
             # BoT-SORT can also reuse its own lost ID when a different subject
             # occupies the same spot. Only veto it across an actual gap.
@@ -298,7 +299,7 @@ class BoTSORTSessionTracker:
                 bbox_xyxy=item.bbox_xyxy,
                 footpoint=((x1 + x2) * 0.5, y2),
                 associated_classes=[state.class_name],
-                is_strong=strong, resume=resume,
+                is_strong=strong, resume=resume, template_score=item.template_score,
             ))
 
         if recover:

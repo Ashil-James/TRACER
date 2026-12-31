@@ -19,6 +19,7 @@ class DetectionItem:
     confidence: float
     bbox_xyxy: Tuple[float, float, float, float]
     feature: Optional[np.ndarray] = field(default=None, compare=False, repr=False)
+    template_score: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -184,25 +185,32 @@ class YoloDetector:
 
         return FrameDetections.from_items(items)
 
-    def detect(self, frame_bgr: np.ndarray) -> FrameDetections:
-        """Run YOLO inference on a single BGR frame and return filtered detections."""
+    def detect(self, frame_bgr: np.ndarray, *, image_size: int | None = None) -> FrameDetections:
+        return self.detect_batch([frame_bgr], image_size=image_size)[0]
+
+    def detect_batch(self, frames: list[np.ndarray], *, image_size: int | None = None) -> list[FrameDetections]:
+        """Keep detection features and coordinates local to each input image."""
+        if not frames:
+            return []
         from app.services.detection.reid_predictor import ReIDPredictor
 
         self.load()
         assert self._model is not None
         with self._lock:
             results = self._model.predict(
-                source=frame_bgr,
+                source=frames if len(frames) > 1 else frames[0],
                 predictor=ReIDPredictor,
                 conf=self.confidence_threshold,
                 iou=self.iou_threshold,
-                imgsz=self.image_size,
+                imgsz=image_size or self.image_size,
                 device=self._resolved_device,
                 verbose=False,
             )
         if not results:
-            return FrameDetections.from_items([])
-        return self.parse_ultralytics_result(results[0])
+            return [FrameDetections.from_items([]) for _ in frames]
+        if len(results) != len(frames):
+            raise RuntimeError("Detector returned an unexpected batch length")
+        return [self.parse_ultralytics_result(result) for result in results]
 
 
 def _to_numpy(tensor_or_array) -> np.ndarray:

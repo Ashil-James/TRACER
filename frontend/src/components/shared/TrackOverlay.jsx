@@ -41,7 +41,7 @@ export function TrackOverlay({ videoRef, video, visible }) {
 
   if (!visible) return null
   if (failed) return <span className="absolute bottom-3 left-3 rounded bg-black/70 px-2 py-1 text-xs text-white">Tracking overlay unavailable</span>
-  const size = Math.max(width / 55, height / 32)
+  const size = Math.min(width, height) / 32
   const labels = []
   const boxes = []
   const placed = []
