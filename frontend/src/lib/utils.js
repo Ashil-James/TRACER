@@ -100,6 +100,6 @@ export function getEventDisplaySummary(event) {
   const zoneLabel = event.zone_name || 'general'
   const objects = Array.isArray(event.detected_objects) ? event.detected_objects : []
   const objText = objects.length > 0 ? objects.join(', ') : 'tracked object'
-  const trackPart = event.local_track_id != null ? ` (track #${event.local_track_id})` : ''
+  const trackPart = event.display_number != null ? ` (${event.primary_class} #${event.display_number})` : ''
   return `${typeLabel.charAt(0).toUpperCase() + typeLabel.slice(1)} in ${zoneLabel} — ${objText}${trackPart}`
 }

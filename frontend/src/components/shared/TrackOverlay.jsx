@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { getVideoTracks } from '@/services/videosService'
-import { boxAt, labelPosition } from '@/lib/tracks'
+import { boxAt, labelPosition, withDisplayNumbers } from '@/lib/tracks'
 
 const COLORS = ['#5eead4', '#fde047', '#93c5fd', '#f9a8d4', '#c4b5fd']
 
@@ -15,7 +15,7 @@ export function TrackOverlay({ videoRef, video, visible }) {
     setFailed(false)
     setTracks([])
     getVideoTracks(video_id, controller.signal)
-      .then((data) => { if (!controller.signal.aborted) setTracks(data) })
+      .then((data) => { if (!controller.signal.aborted) setTracks(withDisplayNumbers(data)) })
       .catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
   }, [video_id, session_id])
@@ -45,12 +45,12 @@ export function TrackOverlay({ videoRef, video, visible }) {
   const labels = []
   const boxes = []
   const placed = []
-  for (const { local_track_id: id, class_name: name, samples } of tracks) {
+  for (const { local_track_id: id, display_number, class_name: name, samples } of tracks) {
     const box = boxAt(samples, time)
     if (!box) continue
     const [left, top, right, bottom] = box
     const color = COLORS[(id - 1) % COLORS.length]
-    const label = `${name} #${id}`
+    const label = `${name} #${display_number}`
     const h = 1.35 * size
     const pos = labelPosition(box, (label.length * 0.62 + 0.7) * size, h, width, height, placed)
     placed.push(pos)

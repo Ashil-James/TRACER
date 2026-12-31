@@ -1,3 +1,16 @@
+// Number the complete recording once, so seeking or hiding an object never renumbers it.
+export function withDisplayNumbers(tracks) {
+  const counts = new Map()
+  return [...tracks]
+    .sort((a, b) => a.first_seen_sec - b.first_seen_sec || a.local_track_id - b.local_track_id)
+    .map((track) => {
+      const name = track.class_name
+      const display_number = (counts.get(name) || 0) + 1
+      counts.set(name, display_number)
+      return { ...track, display_number }
+    })
+}
+
 export function trackSummary(counts) {
   const { person = 0, ...other } = counts
   const objects = Object.values(other).reduce((total, n) => total + n, 0)
