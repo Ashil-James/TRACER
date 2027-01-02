@@ -1,8 +1,10 @@
 """Shared detail scans and short-lived appearance support for distant objects."""
+from collections import defaultdict
 from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from app.services.detection.yolo_detector import DetectionItem, FrameDetections, tracking_group
 
@@ -39,6 +41,7 @@ class SmallObjectDetail:
         self.cursor = 0
         self.next_scan = 0.
         self.next_hint = 0.
+        self.failed_checks = {}
         self.scan_index = 0
         self.candidates = []
 
@@ -113,7 +116,100 @@ class SmallObjectDetail:
         return replace(candidate.item, bbox_xyxy=box, confidence=(self.low+self.high)/2,
                        template_score=score)
 
+    def _resolve_crowds(self, frame, full, now):
+        """Share one mirrored view across ambiguous classes at the same image height."""
+        by_label = defaultdict(list)
+        for item in full.items:
+            by_label[item.class_name].append(item)
+
+        targets = {}
+        for label, items in by_label.items():
+            if len(items) < 2:
+                continue
+            plausible = [i for i in items if i.confidence >= max(.2, self.low)]
+            # Retry quickly when a pan reveals more subjects. Repeated unsuccessful
+            # checks of a similarly sized group back off to one per second.
+            deadline, previous = self.failed_checks.get(label, (0, 0))
+            if now < deadline and len(plausible) < previous + 2:
+                continue
+            strong = [i for i in plausible if i.confidence >= self.high]
+            # Without a weak proposal, a one-to-one recheck cannot increase the count.
+            if not strong or len(strong) == len(items):
+                continue
+            if any(overlaps(a.bbox_xyxy, b.bbox_xyxy)
+                   for a in strong for b in plausible if a is not b):
+                targets[label] = plausible
+        if not targets:
+            return full
+
+        height, width = frame.shape[:2]
+        # Prioritize the densest group. Include enough vertical context for tall subjects.
+        primary = max(targets, key=lambda label: len(targets[label]))
+        boxes = [item.bbox_xyxy for item in targets[primary]]
+        # Reuse a small set of tensor shapes as boxes grow during a pan.
+        required = 1.25 * max(b-t for _,t,_,b in boxes)
+        band = min(height, next((h for h in (width//2, 3*width//4, width)
+                                 if h >= required), height))
+        center = np.median([(t+b)/2 for _,t,_,b in boxes])
+        top = min(height-band, max(0, int(center)-band//2))
+        crop = cv2.flip(frame[top:top+band], 1)
+        # Keep the pixel budget near 640 x 320 even for taller crops.
+        size = 640 if band <= width//2 else 512
+        result = self.detector.detect(crop, image_size=min(size, self.detector.image_size))
+        alternate = defaultdict(list)
+        for item in result.items:
+            if item.class_name not in targets:
+                continue
+            l, t, r, b = item.bbox_xyxy
+            if (top and t < 1) or (top+band < height and b > band-1):
+                continue
+            alternate[item.class_name].append(
+                replace(item, bbox_xyxy=(width-r, top+t, width-l, top+b)))
+
+        replacements = {}
+        for label, proposals in targets.items():
+            candidates = alternate[label]
+            revised = self._supported_split(by_label[label], candidates)
+            if revised is not None:
+                replacements[label] = revised
+                self.failed_checks.pop(label, None)
+            elif label == primary:
+                deadline, _ = self.failed_checks.get(label, (0, 0))
+                delay = .125 if len(proposals) >= 3 else .5
+                if label in self.failed_checks and now <= deadline + 1:
+                    delay = 1.
+                self.failed_checks[label] = (now + delay, len(proposals))
+        if not replacements:
+            return full
+        kept = [item for item in full.items if item.class_name not in replacements]
+        for revised in replacements.values():
+            kept.extend(revised)
+        return FrameDetections.from_items(kept)
+
+    def _supported_split(self, original, alternate):
+        """Require a distinct source proposal for each strong box in the second view."""
+        confirmed = [i for i in alternate if i.confidence >= self.high]
+        if not confirmed or len(confirmed) > len(original):
+            return None
+        support = np.array([[overlaps(i.bbox_xyxy, j.bbox_xyxy) for j in original]
+                            for i in confirmed], dtype=bool)
+        covered = support.any(axis=0)
+        strong = covered & np.array([item.confidence >= self.high for item in original])
+        if not 0 < strong.sum() < len(confirmed):
+            return None
+        # Prefer matches to existing strong detections. A split elsewhere must
+        # never hide two previously distinct subjects behind a single box.
+        cost = np.where(support, ~strong, len(confirmed) + 1)
+        rows, cols = linear_sum_assignment(cost)
+        if not support[rows, cols].all() or strong[cols].sum() != strong.sum():
+            return None
+        # Preserve subjects outside the crop. Do not feed two weak matches for one track.
+        kept = [item for item, hit in zip(original, covered) if not hit]
+        return kept + [item for item in alternate if item.confidence >= self.high
+                       or not any(overlaps(item.bbox_xyxy, i.bbox_xyxy) for i in kept)]
+
     def refine(self, frame, full, now):
+        full = self._resolve_crowds(frame, full, now)
         # Reuse full-frame hits instead of paying to rediscover the same subject.
         strong = [i for i in full.items if i.confidence >= self.high]
         active = [c for c in self.candidates if now-c.seen <= 2.5

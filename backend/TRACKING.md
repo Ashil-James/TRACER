@@ -43,3 +43,9 @@ The following settings apply to new processing sessions. Restart the backend aft
 The older motorcycle enable and interval settings supply defaults if the new settings are absent. A larger budget can help busy scenes and costs more inference time. A shorter scan interval helps brief appearances. An object without a full-frame detection may leave before the rotating scan reaches it.
 
 After three strong detections, a local template match may support an existing track for up to 2.5 seconds from the most recent detector match. These observations carry null detector confidence, a false strong flag and a fifth field with `template_score`. They cannot confirm a new identity or trigger a zone crossing. Compare results with and without this pass using the session benchmark. Raw detector mode measures full-frame YOLO alone.
+
+## Overlapping objects
+
+When a class has overlapping proposals and uncertain detections, the detail pass can run one mirrored crop per sampled frame. The crop centers on the densest candidate class and is shared by all eligible classes in that area. The detector skips clear scenes and delays retries for unproductive crops. This check follows the small-object enable setting and is separate from the follow-up tile budget.
+
+The tracker receives a split only if it increases the strong detection count, every new box has distinct same-class support in the full image, and existing strong detections remain represented. Confirmation across frames still applies. Completely hidden subjects or objects with no source proposal cannot be recovered by this check. Evaluate per-class count error and ID switches on labeled footage when tuning a camera.
